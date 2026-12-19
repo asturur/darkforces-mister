@@ -1,0 +1,308 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 335e29bece1cfeee72587d75aee364ec23135227..fb27ea74f7b66bb6c69b3ec05676585b84216d5c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -66,7 +66,15 @@ if(ENABLE_TFE)
+ 		set_target_properties(tfe PROPERTIES OUTPUT_NAME "theforceengine")
+ 	endif()
+ 
+-	if(UNIX)
++	if(PINEDRA_SDK)
++		target_include_directories(tfe PRIVATE "${PINEDRA_SDK}/include/SDL2" "${PINEDRA_SDK}/include")
++		target_compile_definitions(tfe PRIVATE TFE_PINEDRA)
++		target_compile_options(tfe PRIVATE -fwrapv -fno-strict-aliasing)
++		target_link_libraries(tfe PRIVATE "${PINEDRA_SDK}/lib/libSDL2.so"
++			"${PINEDRA_SDK}/lib/libSDL2_image.so" "${PINEDRA_SDK}/lib/libGL.so" pthread dl m)
++		target_link_options(tfe PRIVATE -s)
++		set_target_properties(tfe PROPERTIES SKIP_BUILD_RPATH TRUE OUTPUT_NAME darkforces-mister)
++	elseif(UNIX)
+ 		set(THREADS_PREFER_PTHREAD_FLAG ON)
+ 		find_package(Threads REQUIRED)
+ 		find_package(PkgConfig REQUIRED)
+@@ -139,6 +147,9 @@ if(ENABLE_TFE)
+ 	target_include_directories(tfe PRIVATE TheForceEngine)
+ 
+ 	add_subdirectory(TheForceEngine/)
++	if(PINEDRA_SDK)
++		include("${CMAKE_CURRENT_SOURCE_DIR}/../port/game.cmake")
++	endif()
+ endif()
+ 
+ ### installation ###
+diff --git a/TheForceEngine/TFE_ForceScript/CMakeLists.txt b/TheForceEngine/TFE_ForceScript/CMakeLists.txt
+index 68a6504b0213b554cc738c1e2356ee34144dc985..97498284b247baa28cc68bee803b58742e1d079c 100644
+--- a/TheForceEngine/TFE_ForceScript/CMakeLists.txt
++++ b/TheForceEngine/TFE_ForceScript/CMakeLists.txt
+@@ -12,12 +12,12 @@ endif ()
+ if(${ARCHFLAGS} MATCHES "^arm")
+    if(CMAKE_ASM_COMPILER_WORKS)
+        list(APPEND SOURCES
+-           TheForceEngine/TFE_ForceScript/Angelscript/angelscript/source/as_callfunc_arm_gcc.S)
++           "${CMAKE_CURRENT_SOURCE_DIR}/Angelscript/angelscript/source/as_callfunc_arm_gcc.S")
+        set_property(SOURCE
+-           TheForceEngine/TFE_ForceScript/Angelscript/angelscript/source/as_callfunc_arm_gcc.S
++           "${CMAKE_CURRENT_SOURCE_DIR}/Angelscript/angelscript/source/as_callfunc_arm_gcc.S"
+            APPEND PROPERTY COMPILE_FLAGS " -Wa,-mimplicit-it=always")
+    else()
+-       message(FATAL ERROR "ARM target requires a working assembler")
++       message(FATAL_ERROR "ARM target requires a working assembler")
+    endif()
+ endif()
+ 
+@@ -31,7 +31,7 @@ if(${ARCHFLAGS} MATCHES "^aarch64")
+                TheForceEngine/TFE_ForceScript/Angelscript/angelscript/source/as_callfunc_arm64_xcode.S)
+        endif()
+    else()
+-       message(FATAL ERROR "ARM target requires a working assembler")
++       message(FATAL_ERROR "ARM target requires a working assembler")
+    endif()
+ endif()
+ 
+diff --git a/TheForceEngine/TFE_FrontEndUI/frontEndUi.cpp b/TheForceEngine/TFE_FrontEndUI/frontEndUi.cpp
+index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..cdc1475a783a2f3c00fc02b090f40a4f4f361911 100644
+--- a/TheForceEngine/TFE_FrontEndUI/frontEndUi.cpp
++++ b/TheForceEngine/TFE_FrontEndUI/frontEndUi.cpp
+@@ -3028,6 +3028,11 @@ namespace TFE_FrontEndUI
+ 
+ 	void configGraphics()
+ 	{
++#ifdef TFE_PINEDRA
++		ImGui::TextUnformatted("MiSTer / Pinedra - Classic 320 x 200");
++		ImGui::Checkbox("Show FPS", &TFE_Settings::getGraphicsSettings()->showFps);
++		return;
++#endif
+ 		TFE_Settings_Graphics* graphics = TFE_Settings::getGraphicsSettings();
+ 		TFE_Settings_Window* window = TFE_Settings::getWindowSettings();
+ 		TFE_Settings_Game* game = TFE_Settings::getGameSettings();
+diff --git a/TheForceEngine/TFE_FrontEndUI/modLoader.cpp b/TheForceEngine/TFE_FrontEndUI/modLoader.cpp
+index eec4322e2fe1fcf72c050e29ec5d57acbae1b98d..8c46b645ea94135b1c61f984aace3b440bba4970 100644
+--- a/TheForceEngine/TFE_FrontEndUI/modLoader.cpp
++++ b/TheForceEngine/TFE_FrontEndUI/modLoader.cpp
+@@ -523,7 +523,7 @@ namespace TFE_FrontEndUI
+ 
+ 		ImVec4 infoColor = ImVec4(0.2f, 0.8f, 0.4f, 1.0f);  // RGBA
+ 
+-		ImGui::TextColored(infoColor, "Showing %lu out of %lu mods.", s_filteredMods.size(), s_mods.size());
++		ImGui::TextColored(infoColor, "Showing %zu out of %zu mods.", s_filteredMods.size(), s_mods.size());
+ 
+ 		ImGui::Separator();
+ 
+diff --git a/TheForceEngine/TFE_Game/igame.cpp b/TheForceEngine/TFE_Game/igame.cpp
+index 805e75799372151c38754a4ebf1eb3eb790943cd..7bee8f047969c4b4ebe398e7e054320d20efa38f 100644
+--- a/TheForceEngine/TFE_Game/igame.cpp
++++ b/TheForceEngine/TFE_Game/igame.cpp
+@@ -1,3 +1,4 @@
++#include <cinttypes>
+ #include "igame.h"
+ #include <TFE_FrontEndUI/console.h>
+ #include <TFE_DarkForces/darkForcesMain.h>
+@@ -22,11 +23,11 @@ void displayMemoryUsage(const ConsoleArgList& args)
+ 	TFE_Console::addToHistory("-------------------------------------------------------------------");
+ 	TFE_Console::addToHistory("Region   | Memory Used | Current Capacity | Block Count | BlockSize");
+ 	TFE_Console::addToHistory("-------------------------------------------------------------------");
+-	sprintf(res, "Game     | %11zu | %16zu | %11zu | %9zu", region_getMemoryUsed(s_gameRegion), region_getMemoryCapacity(s_gameRegion), blockCount, blockSize);
++	sprintf(res, "Game     | %11" PRIu64 " | %16" PRIu64 " | %11" PRIu64 " | %9" PRIu64, region_getMemoryUsed(s_gameRegion), region_getMemoryCapacity(s_gameRegion), blockCount, blockSize);
+ 	TFE_Console::addToHistory(res);
+ 
+ 	region_getBlockInfo(s_levelRegion, &blockCount, &blockSize);
+-	sprintf(res, "Level    | %11zu | %16zu | %11zu | %9zu", region_getMemoryUsed(s_levelRegion), region_getMemoryCapacity(s_levelRegion), blockCount, blockSize);
++	sprintf(res, "Level    | %11" PRIu64 " | %16" PRIu64 " | %11" PRIu64 " | %9" PRIu64, region_getMemoryUsed(s_levelRegion), region_getMemoryCapacity(s_levelRegion), blockCount, blockSize);
+ 	TFE_Console::addToHistory(res);
+ 	TFE_Console::addToHistory("-------------------------------------------------------------------");
+ }
+diff --git a/TheForceEngine/TFE_Jedi/Renderer/jediRenderer.cpp b/TheForceEngine/TFE_Jedi/Renderer/jediRenderer.cpp
+index a9c44394fd3016a02cdb9406c2f43ecd7d102cbb..9f2281d28197f8819fa6a201c622c982106fb86d 100644
+--- a/TheForceEngine/TFE_Jedi/Renderer/jediRenderer.cpp
++++ b/TheForceEngine/TFE_Jedi/Renderer/jediRenderer.cpp
+@@ -169,6 +169,10 @@ namespace TFE_Jedi
+ 
+ 	void renderer_setType(RendererType type)
+ 	{
++#ifdef TFE_PINEDRA
++		// Replays can request hardware even when the graphics menu is disabled.
++		type = RENDERER_SOFTWARE;
++#endif
+ 		s_rendererType = type;
+ 		render_setResolution();
+ 	}
+@@ -360,6 +364,9 @@ namespace TFE_Jedi
+ 
+ 	JBool setSubRenderer(TFE_SubRenderer subRenderer/* = TSR_CLASSIC_FIXED*/)
+ 	{
++#ifdef TFE_PINEDRA
++		subRenderer = TSR_CLASSIC_FIXED;
++#endif
+ 		if (subRenderer == TSR_HIGH_RESOLUTION)
+ 		{
+ 			subRenderer = s_rendererType == RENDERER_HARDWARE ? TSR_CLASSIC_GPU : TSR_CLASSIC_FLOAT;
+diff --git a/TheForceEngine/TFE_Memory/memoryRegion.cpp b/TheForceEngine/TFE_Memory/memoryRegion.cpp
+index 595650018cfce6424c493b2167abbfcbdfa454da..b5cc9e7ec243d02b6a59c3171ea0a1a3ac374c93 100644
+--- a/TheForceEngine/TFE_Memory/memoryRegion.cpp
++++ b/TheForceEngine/TFE_Memory/memoryRegion.cpp
+@@ -1,3 +1,4 @@
++#include <cinttypes>
+ #include <cstring>
+ 
+ #include "memoryRegion.h"
+@@ -780,7 +781,7 @@ namespace TFE_Memory
+ 			return false;
+ 		}
+ 		region->blockCount++;
+-		TFE_System::logWrite(LOG_MSG, "MemoryRegion", "Allocated new memory block in region '%s' - new size is %u blocks, total size is '%u'", region->name, region->blockCount, region->blockSize * region->blockCount);
++		TFE_System::logWrite(LOG_MSG, "MemoryRegion", "Allocated new memory block in region '%s' - new size is %" PRIu64 " blocks, total size is '%" PRIu64 "'", region->name, region->blockCount, region->blockSize * region->blockCount);
+ 
+ 		MemoryBlock* block = region->memBlocks[blockIndex];
+ 		block->sizeFree = u32(region->blockSize);
+diff --git a/TheForceEngine/TFE_Ui/ui.cpp b/TheForceEngine/TFE_Ui/ui.cpp
+index b1095aa06030a1b14213d141950a532c29c9419a..86deca3d1444800be8eea343a5534243a4d989c9 100644
+--- a/TheForceEngine/TFE_Ui/ui.cpp
++++ b/TheForceEngine/TFE_Ui/ui.cpp
+@@ -4,7 +4,12 @@
+ 
+ #include "imGUI/imgui.h"
+ #include "imGUI/imgui_impl_sdl2.h"
++#ifdef TFE_PINEDRA
++#include "imgui_impl_sdlrenderer2.h"
++static SDL_Renderer* s_renderer;
++#else
+ #include "imGUI/imgui_impl_opengl3.h"
++#endif
+ #include "portable-file-dialogs.h"
+ #include "markdown.h"
+ #include <SDL.h>
+@@ -32,8 +37,14 @@ bool init(void* window, void* context, s32 uiScale)
+ 	ImGui::StyleColorsDark();
+ 
+ 	// Setup Platform/Renderer bindings
++#ifdef TFE_PINEDRA
++	s_renderer = (SDL_Renderer*)context;
++	if (!ImGui_ImplSDL2_InitForSDLRenderer((SDL_Window*)window, s_renderer) ||
++	    !ImGui_ImplSDLRenderer2_Init(s_renderer)) { return false; }
++#else
+ 	ImGui_ImplSDL2_InitForOpenGL((SDL_Window *)window, context);
+ 	ImGui_ImplOpenGL3_Init(glsl_version);
++#endif
+ 
+ 	// Set the default font (13 px)
+ 	// TODO: Allow scaled UI, so loading a different font for larger scales.
+@@ -51,12 +62,14 @@ bool init(void* window, void* context, s32 uiScale)
+ 	
+ 	TFE_Markdown::init(f32(16 * s_uiScale / 100));
+ 
++#ifndef TFE_PINEDRA
+ 	// Initialize file dialogs.
+ 	if (!pfd::settings::available())
+ 	{
+ 		// TODO: Log error
+ 		return false;
+ 	}
++#endif
+ 	
+ 	return true;
+ }
+@@ -65,7 +78,11 @@ void shutdown()
+ {
+ 	TFE_Markdown::shutdown();
+ 
++#ifdef TFE_PINEDRA
++	ImGui_ImplSDLRenderer2_Shutdown();
++#else
+ 	ImGui_ImplOpenGL3_Shutdown();
++#endif
+ 	ImGui_ImplSDL2_Shutdown();
+ 	ImGui::DestroyContext();
+ }
+@@ -88,7 +105,11 @@ void setUiInput(const void* inputEvent)
+ 
+ void begin()
+ {
++#ifdef TFE_PINEDRA
++	ImGui_ImplSDLRenderer2_NewFrame();
++#else
+ 	ImGui_ImplOpenGL3_NewFrame();
++#endif
+ 	ImGui_ImplSDL2_NewFrame();
+ 	ImGui::NewFrame();
+ 	s_guiFrameActive = true; // No way to check if we're inside a frame using ImGui's APIs?
+@@ -97,7 +118,11 @@ void begin()
+ void render()
+ {
+ 	ImGui::Render();
++#ifdef TFE_PINEDRA
++	ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), s_renderer);
++#else
+ 	ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
++#endif
+ 	s_guiFrameActive = false;
+ }
+ 
+@@ -105,7 +130,11 @@ bool isGuiFrameActive() { return s_guiFrameActive; }
+ 
+ void invalidateFontAtlas()
+ {
++#ifdef TFE_PINEDRA
++	ImGui_ImplSDLRenderer2_DestroyFontsTexture();
++#else
+ 	ImGui_ImplOpenGL3_DestroyFontsTexture();
++#endif
+ }
+ 
+ /////////////////////////////////////////////////////////////////////////////////////////////////////////
+diff --git a/TheForceEngine/main.cpp b/TheForceEngine/main.cpp
+index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..ba32da9002ee5fa74278a6b46acd2a051c8675b4 100644
+--- a/TheForceEngine/main.cpp
++++ b/TheForceEngine/main.cpp
+@@ -260,6 +260,13 @@ bool sdlInit()
+ 		s_displayHeight = std::min(s_displayHeight, (u32)mode.h);
+ 	}
+ 
++#ifdef TFE_PINEDRA
++	const char* profile = SDL_getenv("PND_MODE");
++	const bool crt = profile && strcmp(profile, "640x480") == 0;
++	s_displayWidth = crt ? 640 : 800;
++	s_displayHeight = crt ? 480 : 600;
++	s_refreshRate = 60;
++#endif
+ 	s_monitorWidth  = mode.w;
+ 	s_monitorHeight = mode.h;
+ 
+@@ -541,6 +548,19 @@ int main(int argc, char* argv[])
+ 	// Override settings with command line options.
+ 	parseCommandLine(argc, argv);
+ 
++#ifdef TFE_PINEDRA
++	firstRun = false;
++	s_startupGame = Game_Dark_Forces;
++	auto* video = TFE_Settings::getGraphicsSettings();
++	video->rendererIndex = 0;
++	video->gameResolution = {320, 200};
++	video->widescreen = video->bloomEnabled = false;
++	video->asyncFramebuffer = video->gpuColorConvert = false;
++	video->frameRateLimit = 60;
++	video->vsync = true;
++	auto& source = TFE_Settings::getGameSettings()->header[Game_Dark_Forces];
++	snprintf(source.sourcePath, sizeof(source.sourcePath), "%sgame-data/", TFE_Paths::getPath(PATH_PROGRAM));
++#endif
+ 	// Setup game paths.
+ 	// Get the current game.
+ 	const TFE_Game* game = TFE_Settings::getGame();
+@@ -659,6 +679,9 @@ int main(int argc, char* argv[])
+ 	// Start reading the mods immediately?
+ 	TFE_FrontEndUI::modLoader_read();
+ 
++#ifdef TFE_PINEDRA
++	const bool smoke = SDL_getenv("TFE_SMOKE_TEST") != nullptr;
++#endif
+ 	// Game loop
+ 	u32 frame = 0u;
+ 	bool showPerf = false;
+@@ -667,6 +690,9 @@ int main(int argc, char* argv[])
+ 	TFE_System::logWrite(LOG_MSG, "Progam Flow", "The Force Engine Game Loop Started");
+ 	while (s_loop && !TFE_System::quitMessagePosted())
+ 	{
++#ifdef TFE_PINEDRA
++		if (smoke && frame >= 4) { break; }
++#endif
+ 		minimized = TFE_RenderBackend::isWindowMinimized();
+ 
+ 		TFE_FRAME_BEGIN();

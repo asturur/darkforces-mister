@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "$ZIG" cc -target arm-linux-gnueabihf.2.31 -mimplicit-it=always "$@"
