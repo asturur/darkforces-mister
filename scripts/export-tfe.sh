@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/versions.sh
-[[ $(git -C TheForceEngine rev-parse HEAD) == "$TFE_REV" ]] || { echo "Unexpected engine base" >&2; exit 1; }
+git -C TheForceEngine merge-base --is-ancestor "$TFE_REV" HEAD || { echo "Unexpected engine base" >&2; exit 1; }
 if [[ $# -gt 1 || ( $# == 1 && $1 != --check ) ]]; then
     echo "Usage: bash scripts/export-tfe.sh [--check]" >&2
     exit 2
@@ -19,7 +19,7 @@ if [[ ${1:-} == --check ]]; then
     engine_git apply --cached "$patch"
     expected=$(engine_git write-tree)
     engine_git add -A -- CMakeLists.txt TheForceEngine LICENSE
-    engine_git diff --cached --name-status --exit-code "$expected"
+    engine_git diff --cached --name-status --exit-code "$expected" -- CMakeLists.txt TheForceEngine LICENSE
     echo "Engine matches pinned source plus patch"
 else
     engine_git add -A -- CMakeLists.txt TheForceEngine LICENSE

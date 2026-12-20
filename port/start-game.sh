@@ -12,7 +12,7 @@ shift
 exec 9>/tmp/darkforces-session.lock
 flock -n 9 || { echo "Dark Forces session already active"; exit 1; }
 if pidof darkforces-mister >/dev/null; then echo "Dark Forces already running"; exit 1; fi
-mgl="/media/fat/_Other/$name.mgl"
+mgl="/media/fat/darkforces/core/$mode.mgl"
 test -s "$mgl" || { echo "Missing $mgl"; exit 1; }
 for f in core/PinedraDF.rbf "$mode.sh" darkforces-mister; do
     test -s "$f" || { echo "Missing /media/fat/darkforces/$f"; exit 1; }

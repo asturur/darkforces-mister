@@ -1,34 +1,1568 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 335e29bece1cfeee72587d75aee364ec23135227..fb27ea74f7b66bb6c69b3ec05676585b84216d5c 100644
+index 335e29bece1cfeee72587d75aee364ec23135227..e1e61139e2f9fc33ff4fb1c31a295260010745c0 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -66,7 +66,15 @@ if(ENABLE_TFE)
+@@ -66,7 +66,19 @@ if(ENABLE_TFE)
  		set_target_properties(tfe PROPERTIES OUTPUT_NAME "theforceengine")
  	endif()
  
 -	if(UNIX)
 +	if(PINEDRA_SDK)
-+		target_include_directories(tfe PRIVATE "${PINEDRA_SDK}/include/SDL2" "${PINEDRA_SDK}/include")
-+		target_compile_definitions(tfe PRIVATE TFE_PINEDRA)
++		target_include_directories(tfe PRIVATE "${PINEDRA_SDK}/include/SDL2" "${PINEDRA_SDK}/include"
++			"${PINEDRA_SDK}/sdl2/include/SDL2" "${PINEDRA_SDK}/sdl2/include")
++		# 32-bit stat and readdir can fail on filesystems with large inode numbers.
++		target_compile_definitions(tfe PRIVATE TFE_PINEDRA _FILE_OFFSET_BITS=64)
 +		target_compile_options(tfe PRIVATE -fwrapv -fno-strict-aliasing)
 +		target_link_libraries(tfe PRIVATE "${PINEDRA_SDK}/lib/libSDL2.so"
 +			"${PINEDRA_SDK}/lib/libSDL2_image.so" "${PINEDRA_SDK}/lib/libGL.so" pthread dl m)
-+		target_link_options(tfe PRIVATE -s)
++		if(NOT TFE_PINEDRA_PROFILE)
++			target_link_options(tfe PRIVATE -s)
++		endif()
 +		set_target_properties(tfe PROPERTIES SKIP_BUILD_RPATH TRUE OUTPUT_NAME darkforces-mister)
 +	elseif(UNIX)
  		set(THREADS_PREFER_PTHREAD_FLAG ON)
  		find_package(Threads REQUIRED)
  		find_package(PkgConfig REQUIRED)
-@@ -139,6 +147,9 @@ if(ENABLE_TFE)
+@@ -139,6 +151,10 @@ if(ENABLE_TFE)
  	target_include_directories(tfe PRIVATE TheForceEngine)
  
  	add_subdirectory(TheForceEngine/)
 +	if(PINEDRA_SDK)
-+		include("${CMAKE_CURRENT_SOURCE_DIR}/../port/game.cmake")
++		set(TFE_PINEDRA_PORT "${CMAKE_CURRENT_SOURCE_DIR}/port" CACHE PATH "Pinedra platform sources")
++		include("${TFE_PINEDRA_PORT}/game.cmake")
 +	endif()
  endif()
  
  ### installation ###
+diff --git a/TheForceEngine/TFE_Asset/ogvPlayer.cpp b/TheForceEngine/TFE_Asset/ogvPlayer.cpp
+index e56b26e42bf94a2455a41e03bf5df23dd147a9ca..710453457910da1314c9b28c7f8588c191376e79 100644
+--- a/TheForceEngine/TFE_Asset/ogvPlayer.cpp
++++ b/TheForceEngine/TFE_Asset/ogvPlayer.cpp
+@@ -13,6 +13,7 @@
+ #include <TFE_RenderBackend/indexBuffer.h>
+ #include <TFE_RenderBackend/Win32OpenGL/gl.h>
+ #include <TFE_Audio/audioSystem.h>
++#include <TFE_Audio/audioRate.h>
+ 
+ #include <theora/theoradec.h>
+ #include <vorbis/codec.h>
+@@ -583,7 +584,7 @@ namespace TFE_OgvPlayer
+ 	// Resample pending vorbis PCM into the ring buffer. Returns false if full.
+ 	static bool drainPendingPcm()
+ 	{
+-		const f64 resampleStep = (f64)s_vorbisInfo.rate / 44100.0;
++		const f64 resampleStep = (f64)s_vorbisInfo.rate / (f64)TFE_AUDIO_RATE;
+ 		f32** pcm;
+ 		s32 samples;
+ 		while ((samples = vorbis_synthesis_pcmout(&s_vorbisDsp, &pcm)) > 0)
+diff --git a/TheForceEngine/TFE_Audio/MidiSynth/fm4Opl3Device.cpp b/TheForceEngine/TFE_Audio/MidiSynth/fm4Opl3Device.cpp
+index 81d6294542e4dbe09415dc95b41bd4a8fcc1849b..6d4c149270a2219947020973b04fc581ced90d2b 100644
+--- a/TheForceEngine/TFE_Audio/MidiSynth/fm4Opl3Device.cpp
++++ b/TheForceEngine/TFE_Audio/MidiSynth/fm4Opl3Device.cpp
+@@ -11,6 +11,7 @@
+ //   library in TFE, which is already quite large.
+ ///////////////////////////////////////////////////////////////
+ #include "fm4Opl3Device.h"
++#include "../audioRate.h"
+ #include "fm4Tables.h"
+ #include "opl3.h"
+ #include <TFE_Audio/midi.h>
+@@ -55,7 +56,7 @@ namespace TFE_Audio
+ 		FM4_Port      = 0x388,
+ 		FM4_MaxVolume = 127,
+ 		FM4_OutputCount = 1,
+-		FM4_SampleRate  = 44100,
++		FM4_SampleRate  = TFE_AUDIO_RATE,
+ 		FM4_DrumChannel = 9,
+ 		FM4_PitchCenter = 0x2000,
+ 		FM4_MaxAtten = 0x3f,
+diff --git a/TheForceEngine/TFE_Audio/MidiSynth/opl3.c b/TheForceEngine/TFE_Audio/MidiSynth/opl3.c
+index 9128ba8ab4ec5366b7f68733e4e9147c00d292bb..4a57c0837affa465b7a0e914681817e15c998568 100644
+--- a/TheForceEngine/TFE_Audio/MidiSynth/opl3.c
++++ b/TheForceEngine/TFE_Audio/MidiSynth/opl3.c
+@@ -34,6 +34,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include "opl3.h"
++#include "../audioRate.h"
+ 
+ #if OPL_ENABLE_STEREOEXT && !defined OPL_SIN
+ #ifndef _USE_MATH_DEFINES
+@@ -217,6 +218,17 @@ static int16_t OPL3_EnvelopeCalcExp(uint32_t level)
+     return (exprom[level & 0xff] << 1) >> (level >> 8);
+ }
+ 
++/* Pinedra builds the waveform table with envelope zero. Preserve the
++   signed logarithmic value so the live envelope can be added later. */
++static int16_t OPL3_WaveOutput(uint32_t level)
++{
++#ifdef TFE_PINEDRA
++    return (int16_t)level;
++#else
++    return OPL3_EnvelopeCalcExp(level);
++#endif
++}
++
+ static int16_t OPL3_EnvelopeCalcSin0(uint16_t phase, uint16_t envelope)
+ {
+     uint16_t out = 0;
+@@ -234,7 +246,7 @@ static int16_t OPL3_EnvelopeCalcSin0(uint16_t phase, uint16_t envelope)
+     {
+         out = logsinrom[phase & 0xff];
+     }
+-    return OPL3_EnvelopeCalcExp(out + (envelope << 3)) ^ neg;
++    return OPL3_WaveOutput(out + (envelope << 3)) ^ neg;
+ }
+ 
+ static int16_t OPL3_EnvelopeCalcSin1(uint16_t phase, uint16_t envelope)
+@@ -253,7 +265,7 @@ static int16_t OPL3_EnvelopeCalcSin1(uint16_t phase, uint16_t envelope)
+     {
+         out = logsinrom[phase & 0xff];
+     }
+-    return OPL3_EnvelopeCalcExp(out + (envelope << 3));
++    return OPL3_WaveOutput(out + (envelope << 3));
+ }
+ 
+ static int16_t OPL3_EnvelopeCalcSin2(uint16_t phase, uint16_t envelope)
+@@ -268,7 +280,7 @@ static int16_t OPL3_EnvelopeCalcSin2(uint16_t phase, uint16_t envelope)
+     {
+         out = logsinrom[phase & 0xff];
+     }
+-    return OPL3_EnvelopeCalcExp(out + (envelope << 3));
++    return OPL3_WaveOutput(out + (envelope << 3));
+ }
+ 
+ static int16_t OPL3_EnvelopeCalcSin3(uint16_t phase, uint16_t envelope)
+@@ -283,7 +295,7 @@ static int16_t OPL3_EnvelopeCalcSin3(uint16_t phase, uint16_t envelope)
+     {
+         out = logsinrom[phase & 0xff];
+     }
+-    return OPL3_EnvelopeCalcExp(out + (envelope << 3));
++    return OPL3_WaveOutput(out + (envelope << 3));
+ }
+ 
+ static int16_t OPL3_EnvelopeCalcSin4(uint16_t phase, uint16_t envelope)
+@@ -307,7 +319,7 @@ static int16_t OPL3_EnvelopeCalcSin4(uint16_t phase, uint16_t envelope)
+     {
+         out = logsinrom[(phase << 1) & 0xff];
+     }
+-    return OPL3_EnvelopeCalcExp(out + (envelope << 3)) ^ neg;
++    return OPL3_WaveOutput(out + (envelope << 3)) ^ neg;
+ }
+ 
+ static int16_t OPL3_EnvelopeCalcSin5(uint16_t phase, uint16_t envelope)
+@@ -326,7 +338,7 @@ static int16_t OPL3_EnvelopeCalcSin5(uint16_t phase, uint16_t envelope)
+     {
+         out = logsinrom[(phase << 1) & 0xff];
+     }
+-    return OPL3_EnvelopeCalcExp(out + (envelope << 3));
++    return OPL3_WaveOutput(out + (envelope << 3));
+ }
+ 
+ static int16_t OPL3_EnvelopeCalcSin6(uint16_t phase, uint16_t envelope)
+@@ -337,7 +349,7 @@ static int16_t OPL3_EnvelopeCalcSin6(uint16_t phase, uint16_t envelope)
+     {
+         neg = 0xffff;
+     }
+-    return OPL3_EnvelopeCalcExp(envelope << 3) ^ neg;
++    return OPL3_WaveOutput(envelope << 3) ^ neg;
+ }
+ 
+ static int16_t OPL3_EnvelopeCalcSin7(uint16_t phase, uint16_t envelope)
+@@ -351,7 +363,7 @@ static int16_t OPL3_EnvelopeCalcSin7(uint16_t phase, uint16_t envelope)
+         phase = (phase & 0x1ff) ^ 0x1ff;
+     }
+     out = phase << 3;
+-    return OPL3_EnvelopeCalcExp(out + (envelope << 3)) ^ neg;
++    return OPL3_WaveOutput(out + (envelope << 3)) ^ neg;
+ }
+ 
+ static const envelope_sinfunc envelope_sin[8] = {
+@@ -384,24 +396,75 @@ static void OPL3_EnvelopeUpdateKSL(opl3_slot *slot)
+     slot->eg_ksl = (uint8_t)ksl;
+ }
+ 
+-static void OPL3_EnvelopeCalc(opl3_slot *slot)
++static uint8_t OPL3_EnvelopeShift(uint8_t rate_hi, uint8_t rate_lo, uint8_t nonzero,
++                                  uint8_t add, uint8_t state, uint8_t timer)
+ {
+-    uint8_t nonzero;
+-    uint8_t rate;
+-    uint8_t rate_hi;
+-    uint8_t rate_lo;
+-    uint8_t reg_rate = 0;
+-    uint8_t ks;
+     uint8_t eg_shift, shift;
++    eg_shift = rate_hi + add;
++    shift = 0;
++    if (nonzero)
++    {
++        if (rate_hi < 12)
++        {
++            if (state)
++            {
++                switch (eg_shift)
++                {
++                case 12:
++                    shift = 1;
++                    break;
++                case 13:
++                    shift = (rate_lo >> 1) & 0x01;
++                    break;
++                case 14:
++                    shift = rate_lo & 0x01;
++                    break;
++                default:
++                    break;
++                }
++            }
++        }
++        else
++        {
++            shift = (rate_hi & 0x03) + eg_incstep[rate_lo][timer & 0x03];
++            if (shift & 0x04)
++            {
++                shift = 0x03;
++            }
++            if (!shift)
++            {
++                shift = state;
++            }
++        }
++    }
++    return shift;
++}
++
++static void OPL3_EnvelopeCalc(opl3_slot *slot)
++{
++    uint8_t rate, rate_hi, shift;
+     uint16_t eg_rout;
+     int16_t eg_inc;
+     uint8_t eg_off;
+-    uint8_t reset = 0;
++    uint8_t reset = slot->key && slot->eg_gen == envelope_gen_num_release;
++    slot->pg_reset = reset;
++#ifdef TFE_PINEDRA
++    opl3_chip *chip = slot->chip;
++    slot->eg_out = slot->eg_rout + slot->attenuation + *slot->trem;
++    if (!slot->key && slot->eg_gen == envelope_gen_num_release && slot->eg_rout == 0x1ff)
++    {
++        return;
++    }
++    rate = slot->rates[reset ? envelope_gen_num_attack : slot->eg_gen];
++    rate_hi = rate >> 2;
++    shift = chip->current_shifts[rate];
++#else
++    uint8_t reg_rate = 0;
++    uint8_t ks;
+     slot->eg_out = slot->eg_rout + (slot->reg_tl << 2)
+                  + (slot->eg_ksl >> kslshift[slot->reg_ksl]) + *slot->trem;
+-    if (slot->key && slot->eg_gen == envelope_gen_num_release)
++    if (reset)
+     {
+-        reset = 1;
+         reg_rate = slot->reg_ar;
+     }
+     else
+@@ -425,53 +488,16 @@ static void OPL3_EnvelopeCalc(opl3_slot *slot)
+             break;
+         }
+     }
+-    slot->pg_reset = reset;
+     ks = slot->channel->ksv >> ((slot->reg_ksr ^ 1) << 1);
+-    nonzero = (reg_rate != 0);
+     rate = ks + (reg_rate << 2);
+     rate_hi = rate >> 2;
+-    rate_lo = rate & 0x03;
+     if (rate_hi & 0x10)
+     {
+         rate_hi = 0x0f;
+     }
+-    eg_shift = rate_hi + slot->chip->eg_add;
+-    shift = 0;
+-    if (nonzero)
+-    {
+-        if (rate_hi < 12)
+-        {
+-            if (slot->chip->eg_state)
+-            {
+-                switch (eg_shift)
+-                {
+-                case 12:
+-                    shift = 1;
+-                    break;
+-                case 13:
+-                    shift = (rate_lo >> 1) & 0x01;
+-                    break;
+-                case 14:
+-                    shift = rate_lo & 0x01;
+-                    break;
+-                default:
+-                    break;
+-                }
+-            }
+-        }
+-        else
+-        {
+-            shift = (rate_hi & 0x03) + eg_incstep[rate_lo][slot->chip->timer & 0x03];
+-            if (shift & 0x04)
+-            {
+-                shift = 0x03;
+-            }
+-            if (!shift)
+-            {
+-                shift = slot->chip->eg_state;
+-            }
+-        }
+-    }
++    shift = OPL3_EnvelopeShift(rate_hi, rate & 3, reg_rate != 0, slot->chip->eg_add,
++                               slot->chip->eg_state, slot->chip->timer);
++#endif
+     eg_rout = slot->eg_rout;
+     eg_inc = 0;
+     eg_off = 0;
+@@ -545,16 +571,10 @@ static void OPL3_EnvelopeKeyOff(opl3_slot *slot, uint8_t type)
+     Phase Generator
+ */
+ 
+-static void OPL3_PhaseGenerate(opl3_slot *slot)
++static uint32_t OPL3_PhaseStep(opl3_slot *slot)
+ {
+-    opl3_chip *chip;
+     uint16_t f_num;
+     uint32_t basefreq;
+-    uint8_t rm_xor, n_bit;
+-    uint32_t noise;
+-    uint16_t phase;
+-
+-    chip = slot->chip;
+     f_num = slot->channel->f_num;
+     if (slot->reg_vib)
+     {
+@@ -581,15 +601,57 @@ static void OPL3_PhaseGenerate(opl3_slot *slot)
+         f_num += range;
+     }
+     basefreq = (f_num << slot->channel->block) >> 1;
++    return (basefreq * mt[slot->reg_mult]) >> 1;
++}
++
++#ifdef TFE_PINEDRA
++/* Register writes and the vibrato clock are the only inputs that change
++   these values. Refresh all operators together, including paired channels. */
++static void OPL3_RefreshSlots(opl3_chip *chip)
++{
++    for (unsigned i = 0; i < 36; ++i)
++    {
++        opl3_slot *slot = &chip->slot[i];
++        uint8_t ks = slot->channel->ksv >> ((slot->reg_ksr ^ 1) << 1);
++        uint8_t rates[] = { slot->reg_ar, slot->reg_dr, slot->reg_type ? 0 : slot->reg_rr, slot->reg_rr };
++        for (unsigned j = 0; j < 4; ++j)
++        {
++            /* A zero register rate always holds. Above 15, keep the low two bits. */
++            uint8_t rate = rates[j] ? ks + (rates[j] << 2) : 0;
++            slot->rates[j] = rate < 64 ? rate : (60 | (rate & 3));
++        }
++        slot->attenuation = (slot->reg_tl << 2) + (slot->eg_ksl >> kslshift[slot->reg_ksl]);
++        slot->phase_step = OPL3_PhaseStep(slot);
++    }
++    chip->refresh_slots = 0;
++}
++#endif
++
++static void OPL3_PhaseGenerate(opl3_slot *slot)
++{
++    opl3_chip *chip = slot->chip;
++    uint8_t rm_xor, n_bit;
++    uint32_t noise;
++    uint16_t phase;
+     phase = (uint16_t)(slot->pg_phase >> 9);
+     if (slot->pg_reset)
+     {
+         slot->pg_phase = 0;
+     }
+-    slot->pg_phase += (basefreq * mt[slot->reg_mult]) >> 1;
++#ifdef TFE_PINEDRA
++    slot->pg_phase += slot->phase_step;
++#else
++    slot->pg_phase += OPL3_PhaseStep(slot);
++#endif
++    slot->pg_phase_out = phase;
++#ifdef TFE_PINEDRA
++    if (!(chip->rhy & 0x20))
++    {
++        return;
++    }
++#endif
+     /* Rhythm mode */
+     noise = chip->noise;
+-    slot->pg_phase_out = phase;
+     if (slot->slot_num == 13) /* hh */
+     {
+         chip->rm_hh_bit2 = (phase >> 2) & 1;
+@@ -689,7 +751,14 @@ static void OPL3_SlotWriteE0(opl3_slot *slot, uint8_t data)
+ 
+ static void OPL3_SlotGenerate(opl3_slot *slot)
+ {
++#ifdef TFE_PINEDRA
++    unsigned phase = (slot->pg_phase_out + *slot->mod) & 0x3ff;
++    int16_t wave = slot->chip->wave[slot->reg_wf][phase];
++    int16_t sign = wave >> 15;
++    slot->out = OPL3_EnvelopeCalcExp((wave ^ sign) + (slot->eg_out << 3)) ^ sign;
++#else
+     slot->out = envelope_sin[slot->reg_wf](slot->pg_phase_out + *slot->mod, slot->eg_out);
++#endif
+ }
+ 
+ static void OPL3_SlotCalcFB(opl3_slot *slot)
+@@ -1113,11 +1182,29 @@ inline void OPL3_Generate4Ch(opl3_chip *chip, int16_t *buf4)
+     opl3_channel *channel;
+     opl3_writebuf *writebuf;
+     int16_t **out;
+-    int32_t mix[2];
++    int32_t mix[4] = {0};
+     uint8_t ii;
+     int16_t accm;
+     uint8_t shift = 0;
+ 
++#ifdef TFE_PINEDRA
++    if (chip->refresh_slots)
++    {
++        OPL3_RefreshSlots(chip);
++    }
++    chip->current_shifts = chip->shifts[chip->eg_state][chip->eg_add][chip->timer & 3];
++    if (!(chip->rhy & 0x20))
++    {
++        /* Only rhythm voices consume noise. Advance the 23-bit shift
++           register 9 ticks at once (tap 14), four times for 36 slots. */
++        uint32_t noise = chip->noise;
++        for (ii = 0; ii < 4; ++ii)
++        {
++            noise = (noise >> 9) | (((noise ^ (noise >> 14)) & 0x1ff) << 14);
++        }
++        chip->noise = noise;
++    }
++#endif
+     buf4[1] = OPL3_ClipSample(chip->mixbuff[1]);
+     buf4[3] = OPL3_ClipSample(chip->mixbuff[3]);
+ 
+@@ -1130,7 +1217,6 @@ inline void OPL3_Generate4Ch(opl3_chip *chip, int16_t *buf4)
+         OPL3_ProcessSlot(&chip->slot[ii]);
+     }
+ 
+-    mix[0] = mix[1] = 0;
+     for (ii = 0; ii < 18; ii++)
+     {
+         channel = &chip->channel[ii];
+@@ -1142,6 +1228,11 @@ inline void OPL3_Generate4Ch(opl3_chip *chip, int16_t *buf4)
+         mix[0] += (int16_t)(accm & channel->cha);
+  #endif
+         mix[1] += (int16_t)(accm & channel->chc);
++#if defined(TFE_PINEDRA) && OPL_ENABLE_STEREOEXT && !OPL_QUIRK_CHANNELSAMPLEDELAY
++        /* No slots change between mixes. Keep the original one-tick right delay. */
++        mix[2] += (int16_t)((accm * channel->rightpan) >> 16);
++        mix[3] += (int16_t)(accm & channel->chd);
++#endif
+     }
+     chip->mixbuff[0] = mix[0];
+     chip->mixbuff[2] = mix[1];
+@@ -1163,6 +1254,10 @@ inline void OPL3_Generate4Ch(opl3_chip *chip, int16_t *buf4)
+     }
+ #endif
+ 
++#if defined(TFE_PINEDRA) && OPL_ENABLE_STEREOEXT && !OPL_QUIRK_CHANNELSAMPLEDELAY
++    chip->mixbuff[1] = mix[2];
++    chip->mixbuff[3] = mix[3];
++#else
+     mix[0] = mix[1] = 0;
+     for (ii = 0; ii < 18; ii++)
+     {
+@@ -1178,6 +1273,7 @@ inline void OPL3_Generate4Ch(opl3_chip *chip, int16_t *buf4)
+     }
+     chip->mixbuff[1] = mix[0];
+     chip->mixbuff[3] = mix[1];
++#endif
+ 
+ #if OPL_QUIRK_CHANNELSAMPLEDELAY
+     for (ii = 33; ii < 36; ii++)
+@@ -1202,6 +1298,9 @@ inline void OPL3_Generate4Ch(opl3_chip *chip, int16_t *buf4)
+     if ((chip->timer & 0x3ff) == 0x3ff)
+     {
+         chip->vibpos = (chip->vibpos + 1) & 7;
++#ifdef TFE_PINEDRA
++        chip->refresh_slots = 1;
++#endif
+     }
+ 
+     chip->timer++;
+@@ -1260,34 +1359,40 @@ void OPL3_Generate(opl3_chip *chip, int16_t *buf)
+     buf[1] = samples[1];
+ }
+ 
+-void OPL3_Generate4ChResampled(opl3_chip *chip, int16_t *buf4)
++static inline void OPL3_Resample(opl3_chip *chip, int16_t *buf, unsigned channels, int32_t ratio)
+ {
+-    while (chip->samplecnt >= chip->rateratio)
++    while (chip->samplecnt >= ratio)
+     {
+-        chip->oldsamples[0] = chip->samples[0];
+-        chip->oldsamples[1] = chip->samples[1];
+-        chip->oldsamples[2] = chip->samples[2];
+-        chip->oldsamples[3] = chip->samples[3];
++        memcpy(chip->oldsamples, chip->samples, sizeof(chip->samples));
+         OPL3_Generate4Ch(chip, chip->samples);
+-        chip->samplecnt -= chip->rateratio;
+-    }
+-    buf4[0] = (int16_t)((chip->oldsamples[0] * (chip->rateratio - chip->samplecnt)
+-                        + chip->samples[0] * chip->samplecnt) / chip->rateratio);
+-    buf4[1] = (int16_t)((chip->oldsamples[1] * (chip->rateratio - chip->samplecnt)
+-                        + chip->samples[1] * chip->samplecnt) / chip->rateratio);
+-    buf4[2] = (int16_t)((chip->oldsamples[2] * (chip->rateratio - chip->samplecnt)
+-                        + chip->samples[2] * chip->samplecnt) / chip->rateratio);
+-    buf4[3] = (int16_t)((chip->oldsamples[3] * (chip->rateratio - chip->samplecnt)
+-                        + chip->samples[3] * chip->samplecnt) / chip->rateratio);
++        chip->samplecnt -= ratio;
++    }
++    for (unsigned i = 0; i < channels; ++i)
++    {
++        buf[i] = (int16_t)((chip->oldsamples[i] * (ratio - chip->samplecnt)
++                          + chip->samples[i] * chip->samplecnt) / ratio);
++    }
+     chip->samplecnt += 1 << RSM_FRAC;
+ }
+ 
++void OPL3_Generate4ChResampled(opl3_chip *chip, int16_t *buf4)
++{
++    OPL3_Resample(chip, buf4, 4, chip->rateratio);
++}
++
+ void OPL3_GenerateResampled(opl3_chip *chip, int16_t *buf)
+ {
+-    int16_t samples[4];
+-    OPL3_Generate4ChResampled(chip, samples);
+-    buf[0] = samples[0];
+-    buf[1] = samples[1];
++#ifdef TFE_PINEDRA
++    /* TFE requests stereo at the device rate. A constant divisor avoids software
++       division on Cortex-A9 while retaining the exact integer interpolation. */
++    const int32_t ratio = (TFE_AUDIO_RATE << RSM_FRAC) / 49716;
++    if (chip->rateratio == ratio)
++    {
++        OPL3_Resample(chip, buf, 2, ratio);
++        return;
++    }
++#endif
++    OPL3_Resample(chip, buf, 2, chip->rateratio);
+ }
+ 
+ void OPL3_Reset(opl3_chip *chip, uint32_t samplerate)
+@@ -1299,6 +1404,32 @@ void OPL3_Reset(opl3_chip *chip, uint32_t samplerate)
+     uint8_t local_ch_slot;
+ 
+     memset(chip, 0, sizeof(opl3_chip));
++#ifdef TFE_PINEDRA
++    chip->refresh_slots = 1;
++    for (unsigned wf = 0; wf < 8; ++wf)
++    {
++        for (unsigned phase = 0; phase < 1024; ++phase)
++        {
++            chip->wave[wf][phase] = envelope_sin[wf](phase, 0);
++        }
++    }
++    /* All operators share the same envelope clock. Precompute every clock
++       state and effective rate once, outside the per-sample loop. */
++    for (unsigned state = 0; state < 2; ++state)
++    {
++        for (unsigned add = 0; add < 14; ++add)
++        {
++            for (unsigned timer = 0; timer < 4; ++timer)
++            {
++                for (unsigned rate = 0; rate < 64; ++rate)
++                {
++                    chip->shifts[state][add][timer][rate] =
++                        OPL3_EnvelopeShift(rate >> 2, rate & 3, rate != 0, add, state, timer);
++                }
++            }
++        }
++    }
++#endif
+     for (slotnum = 0; slotnum < 36; slotnum++)
+     {
+         slot = &chip->slot[slotnum];
+@@ -1363,6 +1494,9 @@ void OPL3_WriteReg(opl3_chip *chip, uint16_t reg, uint8_t v)
+ {
+     uint8_t high = (reg >> 8) & 0x01;
+     uint8_t regm = reg & 0xff;
++#ifdef TFE_PINEDRA
++    chip->refresh_slots = 1;
++#endif
+     switch (regm & 0xf0)
+     {
+     case 0x00:
+diff --git a/TheForceEngine/TFE_Audio/MidiSynth/opl3.h b/TheForceEngine/TFE_Audio/MidiSynth/opl3.h
+index ade8a835dab720d6d681a7720018d6e82c7731c3..a00f53b573d464c2600565bb279cf1043449764f 100644
+--- a/TheForceEngine/TFE_Audio/MidiSynth/opl3.h
++++ b/TheForceEngine/TFE_Audio/MidiSynth/opl3.h
+@@ -81,6 +81,11 @@ struct _opl3_slot
+     uint32_t pg_phase;
+     uint16_t pg_phase_out;
+     uint8_t slot_num;
++#ifdef TFE_PINEDRA
++    uint8_t rates[4];
++    uint16_t attenuation;
++    uint32_t phase_step;
++#endif
+ };
+ 
+ struct _opl3_channel
+@@ -140,6 +145,12 @@ struct _opl3_chip
+     uint8_t rm_hh_bit8;
+     uint8_t rm_tc_bit3;
+     uint8_t rm_tc_bit5;
++#ifdef TFE_PINEDRA
++    uint8_t refresh_slots;
++    int16_t wave[8][1024];
++    const uint8_t *current_shifts;
++    uint8_t shifts[2][14][4][64];
++#endif
+ 
+ #if OPL_ENABLE_STEREOEXT
+     uint8_t stereoext;
+diff --git a/TheForceEngine/TFE_Audio/MidiSynth/soundFontDevice.cpp b/TheForceEngine/TFE_Audio/MidiSynth/soundFontDevice.cpp
+index a9b6a6cf53e5b409445ae898ba85418330d4fe4b..cc292042ed199573469f8d0bf084462c7ca549e3 100644
+--- a/TheForceEngine/TFE_Audio/MidiSynth/soundFontDevice.cpp
++++ b/TheForceEngine/TFE_Audio/MidiSynth/soundFontDevice.cpp
+@@ -1,5 +1,6 @@
+ #include "soundFontDevice.h"
+ #include <TFE_Audio/midi.h>
++#include "../audioRate.h"
+ #include <TFE_FileSystem/filestream.h>
+ #include <algorithm>
+ #include <assert.h>
+@@ -14,7 +15,7 @@ namespace TFE_Audio
+ 		SFD_MAX_VOICES   = 512,
+ 		SFD_DRUM_CHANNEL = 9,
+ 		SFD_DRUM_BANK    = 128,
+-		SFD_SAMPLE_RATE  = 44100,
++		SFD_SAMPLE_RATE  = TFE_AUDIO_RATE,
+ 	};
+ 	static const char* c_SFD_Name = "SF2 Synthesized Midi";
+ 	static const char* c_defaultOutput = "Roland SC-55";
+diff --git a/TheForceEngine/TFE_Audio/audioDevice.h b/TheForceEngine/TFE_Audio/audioDevice.h
+index ae48e80342451c0affa4b30d0e2ddc0e62880245..4f7e7c672eb8c822a93ce7bbcd2559065ae01250 100644
+--- a/TheForceEngine/TFE_Audio/audioDevice.h
++++ b/TheForceEngine/TFE_Audio/audioDevice.h
+@@ -2,6 +2,7 @@
+ #include <TFE_System/types.h>
+ #include <TFE_FileSystem/paths.h>
+ #include "audioOutput.h"
++#include "audioRate.h"
+ #include <string>
+ #include <SDL_audio.h>
+ 
+@@ -10,7 +11,7 @@ namespace TFE_AudioDevice
+ 	bool init(u32 audioFrameSize = 256u, s32 deviceId=-1, bool useNullDevice=false);
+ 	void destroy();
+ 
+-	bool startOutput(SDL_AudioCallback callback, void* userData = 0, u32 channels = 2, u32 sampleRate = 44100);
++	bool startOutput(SDL_AudioCallback callback, void* userData = 0, u32 channels = 2, u32 sampleRate = TFE_AUDIO_RATE);
+ 	void stopOutput();
+ 
+ 	s32 getDefaultOutputDevice();
+diff --git a/TheForceEngine/TFE_Audio/audioRate.h b/TheForceEngine/TFE_Audio/audioRate.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..3ddb1f25f4417c975102336bd17c81f3ee1b47be
+--- /dev/null
++++ b/TheForceEngine/TFE_Audio/audioRate.h
+@@ -0,0 +1,8 @@
++#pragma once
++
++// Shared by the device, music synthesizers and full-rate video audio.
++#ifdef TFE_PINEDRA
++#define TFE_AUDIO_RATE 48000
++#else
++#define TFE_AUDIO_RATE 44100
++#endif
+diff --git a/TheForceEngine/TFE_Audio/audioSystem.cpp b/TheForceEngine/TFE_Audio/audioSystem.cpp
+index 1a31c8895727523aaa1a2faca419c7a5bb4f892f..70ed1a96c9546f26e0288166fb892e95c0d9dd25 100644
+--- a/TheForceEngine/TFE_Audio/audioSystem.cpp
++++ b/TheForceEngine/TFE_Audio/audioSystem.cpp
+@@ -1,6 +1,9 @@
+ #include <cstring>
+ #include "audioSystem.h"
+ #include "audioDevice.h"
++#ifdef TFE_PINEDRA
++#include "PinedraAudio.h"
++#endif
+ #include "midiPlayer.h"
+ #include <SDL_mutex.h>
+ #include <TFE_System/system.h>
+@@ -55,11 +58,16 @@ namespace TFE_Audio
+ 
+ 	enum
+ 	{
+-		AUDIO_FREQ = 44100,
++		AUDIO_FREQ = TFE_AUDIO_RATE,
+ 		AUDIO_CHANNEL_COUNT = 2,
++#ifdef TFE_PINEDRA
++		AUDIO_FRAME_SIZE = 512, // One MrAudio period.
++		BUFFERED_SILENT_FRAME_COUNT = 35, // Preserve the original ~372 ms.
++#else
+ 		AUDIO_FRAME_SIZE = 1024,
+ 		AUDIO_CALLBACK_BUFFER_SIZE = 256,	// 256
+ 		BUFFERED_SILENT_FRAME_COUNT = 16,
++#endif
+ 	};
+ 
+ 	// Client volume controls, ranging from [0, 1]
+@@ -73,6 +81,10 @@ namespace TFE_Audio
+ 	static volatile s32 s_silentAudioFrames = 0;
+ 
+ 	static AudioUpsampleFilter s_upsampleFilter = AUF_DEFAULT;
++#ifdef TFE_PINEDRA
++	static PinedraEffects s_effects;
++	static_assert(AUDIO_FREQ == 48000, "iMUSE resampling assumes MrAudio at 48 kHz");
++#endif
+ 	static AudioThreadCallback s_audioThreadCallback = nullptr;
+ 	static AudioDirectCallback s_directCallback = nullptr;
+ 
+@@ -225,6 +237,9 @@ namespace TFE_Audio
+ 
+ 		SDL_LockMutex(s_mutex);
+ 		s_audioThreadCallback = callback;
++#ifdef TFE_PINEDRA
++		s_effects.reset();
++#endif
+ 		SDL_UnlockMutex(s_mutex);
+ 	}
+ 
+@@ -482,6 +497,10 @@ namespace TFE_Audio
+ 		// Call the audio thread callback (iMuse/game audio).
+ 		if (s_audioThreadCallback && !s_paused)
+ 		{
++#ifdef TFE_PINEDRA
++			s_effects.render(buffer, frames, s_audioThreadCallback, s_soundFxVolume * c_soundHeadroom,
++			                 s_upsampleFilter == AUF_LINEAR, s_silentAudioFrames != 0);
++#else
+ 			static f32 callbackBuffer[(AUDIO_CALLBACK_BUFFER_SIZE + 2)*AUDIO_CHANNEL_COUNT];	// 256 stereo + oversampling.
+ 			s_audioThreadCallback(callbackBuffer, AUDIO_CALLBACK_BUFFER_SIZE, s_soundFxVolume * c_soundHeadroom);
+ 			// The audio buffer is 1/4 as large as it should be.
+@@ -497,6 +516,7 @@ namespace TFE_Audio
+ 					upsample4x_linear(buffer, callbackBuffer, AUDIO_CALLBACK_BUFFER_SIZE*AUDIO_CHANNEL_COUNT);
+ 				}
+ 			}
++#endif
+ 		}
+ 		// Direct callback adds at the full output rate (e.g. OGV video audio), mixing on top.
+ 		if (s_directCallback && !s_paused)
+diff --git a/TheForceEngine/TFE_Audio/audioSystem.h b/TheForceEngine/TFE_Audio/audioSystem.h
+index 2c55eee3fc037cb6c62c48c8af68d789c89722a1..252ef1cd62011f8965f763eb7e9553f4a8d771ab 100644
+--- a/TheForceEngine/TFE_Audio/audioSystem.h
++++ b/TheForceEngine/TFE_Audio/audioSystem.h
+@@ -47,7 +47,7 @@ enum SoundType
+ 
+ typedef void(*SoundFinishedCallback)(void* userData, s32 arg);
+ typedef void(*AudioThreadCallback)(f32* buffer, u32 bufferSize, f32 systemVolume);
+-// Direct callback writes stereo interleaved f32 at the full output rate (44100 Hz).
++// Direct callback writes stereo interleaved f32 at the full output rate.
+ // frameCount = number of stereo frames to fill.
+ typedef void(*AudioDirectCallback)(f32* buffer, u32 frameCount, f32 systemVolume);
+ 
+diff --git a/TheForceEngine/TFE_Audio/midiPlayer.cpp b/TheForceEngine/TFE_Audio/midiPlayer.cpp
+index 54fb6af9ba63aec9ebf4e837e66042986fd12ef2..8d78129f19ec659fe888eda55a19d1334369eb9b 100644
+--- a/TheForceEngine/TFE_Audio/midiPlayer.cpp
++++ b/TheForceEngine/TFE_Audio/midiPlayer.cpp
+@@ -533,6 +533,11 @@ namespace TFE_MidiPlayer
+ 			}
+ 
+ 			SDL_UnlockMutex(s_midiThreadMutex);
++#ifdef TFE_PINEDRA
++			// Share the ARM core with the game. The accumulator above uses
++			// elapsed time and dispatches any ticks due after the sleep.
++			TFE_System::sleep(1);
++#endif
+ 			runThread = s_runMusicThread.load();
+ 		};
+ 		
+diff --git a/TheForceEngine/TFE_DarkForces/GameUI/agentMenu.cpp b/TheForceEngine/TFE_DarkForces/GameUI/agentMenu.cpp
+index de375f4d7fce6140562ee5010ed8f88fdd1c8c14..21b9cc4dc47464e9b22b79254f802cee7ee205d6 100644
+--- a/TheForceEngine/TFE_DarkForces/GameUI/agentMenu.cpp
++++ b/TheForceEngine/TFE_DarkForces/GameUI/agentMenu.cpp
+@@ -1,3 +1,6 @@
++#ifdef TFE_PINEDRA
++#include "PinedraPad.h"
++#endif
+ #include <cstring>
+ 
+ #include "agentMenu.h"
+@@ -152,6 +155,23 @@ namespace TFE_DarkForces
+ 	///////////////////////////////////////////
+ 	void agentMenu_update()
+ 	{
++#ifdef TFE_PINEDRA
++		if (s_newAgentDlg || s_removeAgentDlg || s_quitConfirmDlg)
++		{
++			if (PinedraPad::cancel()) TFE_Input::setKeyPress(KEY_ESCAPE);
++			else if (PinedraPad::accept()) TFE_Input::setKeyPress(s_removeAgentDlg ? s_langKeys->k_yes : KEY_RETURN);
++		}
++		else
++		{
++			const int vertical = PinedraPad::vertical();
++			if (vertical) TFE_Input::setBufferedKey(vertical > 0 ? KEY_DOWN : KEY_UP);
++			if (PinedraPad::horizontal()) TFE_Input::setBufferedKey(KEY_RIGHT);
++			if (PinedraPad::cancel()) TFE_Input::setKeyPress(KEY_D);
++			else if (TFE_Input::buttonPressed(CONTROLLER_BUTTON_X) || (PinedraPad::accept() && !s_agentCount))
++				TFE_Input::setKeyPress(KEY_N);
++			else if (PinedraPad::accept()) TFE_Input::setKeyPress(KEY_RETURN);
++		}
++#endif
+ 		if (s_newAgentDlg)
+ 		{
+ 			updateNewAgentDlg();
+@@ -299,6 +319,13 @@ namespace TFE_DarkForces
+ 						s_newAgentDlg = JTRUE;
+ 						memset(s_newAgentName, 0, 32);
+ 						s_editBox.cursor = 0;
++#ifdef TFE_PINEDRA
++						if (PinedraPad::accept() || TFE_Input::buttonPressed(CONTROLLER_BUTTON_X))
++						{
++							snprintf(s_newAgentName, sizeof(s_newAgentName), "Agent %d", int(s_agentCount + 1));
++							s_editBox.cursor = (s32)strlen(s_newAgentName);
++						}
++#endif
+ 						s_editBox.inputField = s_newAgentName;
+ 						s_editBox.maxLen = 16;
+ 					} break;
+@@ -588,6 +615,22 @@ namespace TFE_DarkForces
+ 
+ 	void updateNewAgentDlg()
+ 	{
++#ifdef TFE_PINEDRA
++		// Left/right moves the cursor. Up/down cycles letters and X deletes.
++		const int len = (int)strlen(s_newAgentName);
++		if (PinedraPad::horizontal() < 0 && s_editBox.cursor > 0) --s_editBox.cursor;
++		if (PinedraPad::horizontal() > 0 && s_editBox.cursor < len) ++s_editBox.cursor;
++		if (TFE_Input::buttonPressed(CONTROLLER_BUTTON_X)) TFE_Input::setBufferedKey(KEY_BACKSPACE);
++		int step = PinedraPad::vertical();
++		if (step && s_editBox.cursor < s_editBox.maxLen)
++		{
++			static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ";
++			char& ch = s_newAgentName[s_editBox.cursor];
++			const char* found = ch ? strchr(letters, ch) : nullptr;
++			int n = sizeof(letters)-1;
++			ch = letters[found ? (int(found-letters)+step+n)%n : 0];
++		}
++#endif
+ 		updateEditBox(&s_editBox);
+ 
+ 		if (TFE_Input::keyPressed(KEY_RETURN) || TFE_Input::keyPressed(KEY_KP_ENTER))
+diff --git a/TheForceEngine/TFE_DarkForces/GameUI/escapeMenu.cpp b/TheForceEngine/TFE_DarkForces/GameUI/escapeMenu.cpp
+index 52e3ec4dd9ecd2e69162874e25d7756e3548535d..c2d30ef52f39e874a1f024c7e8ce2a5bb25e7e06 100644
+--- a/TheForceEngine/TFE_DarkForces/GameUI/escapeMenu.cpp
++++ b/TheForceEngine/TFE_DarkForces/GameUI/escapeMenu.cpp
+@@ -1,3 +1,10 @@
++#ifdef TFE_GPU_3D
++#include "PinedraVideo.h"
++#endif
++#ifdef TFE_PINEDRA
++#include "PinedraPad.h"
++#include "PinedraPointer.h"
++#endif
+ #include <cstring>
+ 
+ #include "escapeMenu.h"
+@@ -99,6 +106,11 @@ namespace TFE_DarkForces
+ 		RenderTargetHandle renderTarget = nullptr;
+ 		LangHotkeys* langKeys;
+ 	};
++#ifdef TFE_PINEDRA
++	static s32 s_padChoice = ESC_BTN_CONFIG;
++	static s32 s_padConfirm = CONFIRM_NO;
++	static bool s_padActive = false;
++#endif
+ 	static EscapeMenuState s_emState = {};
+ 
+ 	void escMenu_resetCursor();
+@@ -113,12 +125,13 @@ namespace TFE_DarkForces
+ 
+ 	void escapeMenu_resetState()
+ 	{
++#ifndef TFE_PINEDRA
+ 		// TFE: GPU Support.
+ 		if (s_emState.renderTarget)
+ 		{
+ 			TFE_RenderBackend::freeRenderTarget(s_emState.renderTarget);
+ 		}
+-
++#endif
+ 		// Free memory
+ 		freeOffScreenBuffer(s_emState.framebufferCopy);
+ 
+@@ -180,7 +193,9 @@ namespace TFE_DarkForces
+ 			{
+ 				s_escMenuPalette[i] = 0xffu << 24 | ((u32)pal[0]) | ((u32)(pal[1]) << 8) | ((u32)pal[2] << 16);
+ 			}
++#ifndef TFE_PINEDRA
+ 			texturepacker_setConversionPalette(0, 8, paletteBuffer);
++#endif
+ 		}
+ 	}
+ 
+@@ -241,9 +256,16 @@ namespace TFE_DarkForces
+ 	{
+ 		// TFE
+ 		reticle_enable(false);
++#ifndef TFE_PINEDRA
+ 		TFE_RenderBackend::bloomPostEnable(false);
++#endif
+ 
+ 		pauseLevelSound();
++#ifdef TFE_PINEDRA
++		s_padChoice = ESC_BTN_CONFIG;
++		s_padConfirm = CONFIRM_NO;
++		s_padActive = PinedraPad::start();
++#endif
+ 		s_emState.escMenuOpen = JTRUE;
+ 
+ 		escapeMenu_copyBackground(framebuffer, palette);
+@@ -266,7 +288,9 @@ namespace TFE_DarkForces
+ 
+ 		// TFE
+ 		reticle_enable(true);
++#ifndef TFE_PINEDRA
+ 		TFE_RenderBackend::bloomPostEnable(true);
++#endif
+ 	}
+ 
+ 	JBool escapeMenu_isOpen()
+@@ -541,9 +565,24 @@ namespace TFE_DarkForces
+ 
+ 			// TFE
+ 			reticle_enable(true);
++#ifndef TFE_PINEDRA
+ 			TFE_RenderBackend::bloomPostEnable(true);
++#endif
+ 		}
+ 
++#ifdef TFE_PINEDRA
++		// Draw focus through the original pressed artwork without simulating
++		// a mouse release (which would activate the button on the next frame).
++		if (s_padActive && action == ESC_CONTINUE)
++		{
++			s_emState.buttonPressed = s_emState.confirmState == CONFIRM_STATE_NONE ? s_padChoice : s_padConfirm;
++			s_emState.buttonHover = true;
++			escapeMenu_draw(JFALSE, JTRUE);
++			s_emState.buttonPressed = -1;
++			s_emState.buttonHover = false;
++			return action;
++		}
++#endif
+ 		escapeMenu_draw(JTRUE, JTRUE);
+ 		return action;
+ 	}
+@@ -645,6 +684,32 @@ namespace TFE_DarkForces
+ 			s_emState.escMenuOpen = JFALSE;
+ 		}
+ 
++#ifdef TFE_PINEDRA
++		if (action != ESC_CONTINUE) return action;
++		const bool confirm = s_emState.confirmState != CONFIRM_STATE_NONE;
++		int direction = PinedraPad::vertical();
++		if (!direction) direction = PinedraPad::horizontal();
++		if (!direction) direction = int(TFE_Input::buttonPressed(CONTROLLER_BUTTON_Y)) - int(TFE_Input::buttonPressed(CONTROLLER_BUTTON_X));
++		if (PinedraPad::pointer().moved || TFE_Input::mousePressed(MBUTTON_LEFT)) s_padActive = false;
++		if (PinedraPad::cancel())
++		{
++			s_padConfirm = CONFIRM_NO;
++			return confirm ? escapeMenu_handleAction(action, CONFIRM_NO) : ESC_RETURN;
++		}
++		if (direction)
++		{
++			s_padActive = true;
++			if (confirm) s_padConfirm = s_padConfirm == CONFIRM_NO ? CONFIRM_YES : CONFIRM_NO;
++			else s_padChoice = (s_padChoice + ESC_BTN_COUNT + direction) % ESC_BTN_COUNT;
++		}
++		if (PinedraPad::accept())
++		{
++			s_padActive = true;
++			const s32 choice = confirm ? s_padConfirm : s_padChoice;
++			s_padConfirm = CONFIRM_NO;
++			return escapeMenu_handleAction(action, choice);
++		}
++#endif
+ 		s32 x = s_emState.cursorPos.x;
+ 		s32 z = s_emState.cursorPos.z;
+ 
+@@ -768,8 +833,18 @@ namespace TFE_DarkForces
+ 
+ 		s32 mx, my;
+ 		TFE_Input::getMousePos(&mx, &my);
++#ifdef TFE_GPU_3D
++		// Native menus use a centered 4:3 canvas, even in a wide window.
++		mx -= PinedraVideo::margin(displayInfo.width, displayInfo.height);
++		displayInfo.width = PinedraVideo::canvasWidth(displayInfo.height);
++#endif
+ 		s_emState.cursorPosAccum = { mx, my };
+ 
++#ifdef TFE_PINEDRA
++		// The output stretches the 320:200 or 640:400 image to 4:3.
++		s_emState.cursorPos.x = clamp(mx * (s32)width / (s32)displayInfo.width, 0, (s32)width - 3);
++		s_emState.cursorPos.z = clamp(my * (s32)height / (s32)displayInfo.height, 0, (s32)height - 3);
++#else
+ 		if (displayInfo.width >= displayInfo.height)
+ 		{
+ 			s_emState.cursorPos.x = clamp(s_emState.cursorPosAccum.x * (s32)height / (s32)displayInfo.height, 0, (s32)width - 3);
+@@ -780,5 +855,6 @@ namespace TFE_DarkForces
+ 			s_emState.cursorPos.x = clamp(s_emState.cursorPosAccum.x * (s32)width / (s32)displayInfo.width, 0, (s32)width - 3);
+ 			s_emState.cursorPos.z = clamp(s_emState.cursorPosAccum.z * (s32)width / (s32)displayInfo.width, 0, (s32)height - 3);
+ 		}
++#endif
+ 	}
+ }
+\ No newline at end of file
+diff --git a/TheForceEngine/TFE_DarkForces/GameUI/menu.cpp b/TheForceEngine/TFE_DarkForces/GameUI/menu.cpp
+index 31868b128496de661139574c062575627d3836ae..be0f39430be5d63834b1d227977a9767c741f41e 100644
+--- a/TheForceEngine/TFE_DarkForces/GameUI/menu.cpp
++++ b/TheForceEngine/TFE_DarkForces/GameUI/menu.cpp
+@@ -1,3 +1,6 @@
++#ifdef TFE_GPU_3D
++#include "PinedraVideo.h"
++#endif
+ #include <cstring>
+ 
+ #include "menu.h"
+@@ -62,6 +65,11 @@ namespace TFE_DarkForces
+ 
+ 		s32 mx, my;
+ 		TFE_Input::getMousePos(&mx, &my);
++#ifdef TFE_GPU_3D
++		// Native menus use a centered 4:3 canvas, even in a wide window.
++		mx -= PinedraVideo::margin(displayInfo.width, displayInfo.height);
++		displayInfo.width = PinedraVideo::canvasWidth(displayInfo.height);
++#endif
+ 		s_cursorPosAccum = { 12*mx/10, my };	// Account for 320x200 in 4:3 scaling.
+ 		
+ 		// Load the replay PDA positions. 
+diff --git a/TheForceEngine/TFE_DarkForces/GameUI/missionBriefing.cpp b/TheForceEngine/TFE_DarkForces/GameUI/missionBriefing.cpp
+index 82ecdb8c297c91c73afa59d0b1963d79cde396ea..4fd021df6dc73556abb4c909e8d6d5ae5d7f02d8 100644
+--- a/TheForceEngine/TFE_DarkForces/GameUI/missionBriefing.cpp
++++ b/TheForceEngine/TFE_DarkForces/GameUI/missionBriefing.cpp
+@@ -1,3 +1,6 @@
++#ifdef TFE_PINEDRA
++#include "PinedraPad.h"
++#endif
+ #include <cstring>
+ 
+ #include "missionBriefing.h"
+@@ -329,18 +332,31 @@ namespace TFE_DarkForces
+ 			s_buttonHover = JFALSE;
+ 		}
+ 
++#ifdef TFE_PINEDRA
++		if (PinedraPad::accept()) TFE_Input::setKeyPress(KEY_RETURN);
++		if (PinedraPad::cancel()) TFE_Input::setKeyPress(KEY_ESCAPE);
++		s_skill = (s_skill + 3 + PinedraPad::horizontal()) % 3;
++#endif
+ 		// Keyboard shortcuts.
+ 
+ 		// These need to be timer limited so that the scrolling works correctly.
+ 		if (ltime_isFrameReady())
+ 		{
+ 			s_keyPressed = -1;
+-			if (TFE_Input::keyDown(KEY_UP))
++			if (TFE_Input::keyDown(KEY_UP)
++#ifdef TFE_PINEDRA
++				|| PinedraPad::held(CONTROLLER_BUTTON_DPAD_UP)
++#endif
++			)
+ 			{
+ 				s_keyPressed = BRIEF_BTN_UP;
+ 				missionBriefing_scroll(-BRIEF_LINE_SCROLL);
+ 			}
+-			else if (TFE_Input::keyDown(KEY_DOWN))
++			else if (TFE_Input::keyDown(KEY_DOWN)
++#ifdef TFE_PINEDRA
++				|| PinedraPad::held(CONTROLLER_BUTTON_DPAD_DOWN)
++#endif
++			)
+ 			{
+ 				s_keyPressed = BRIEF_BTN_DOWN;
+ 				missionBriefing_scroll(BRIEF_LINE_SCROLL);
+diff --git a/TheForceEngine/TFE_DarkForces/GameUI/pda.cpp b/TheForceEngine/TFE_DarkForces/GameUI/pda.cpp
+index 7a546aa61bad687992221d8b7f0bf784373aec03..8de68d01ae8f4ed6bf9c3437c5e7e0e9fbfd744a 100644
+--- a/TheForceEngine/TFE_DarkForces/GameUI/pda.cpp
++++ b/TheForceEngine/TFE_DarkForces/GameUI/pda.cpp
+@@ -1,3 +1,6 @@
++#ifdef TFE_PINEDRA
++#include "PinedraPad.h"
++#endif
+ #include <cstring>
+ #include "pda.h"
+ #include "menu.h"
+@@ -264,6 +267,9 @@ namespace TFE_DarkForces
+ 			return;
+ 		}
+ 		
++#ifdef TFE_PINEDRA
++		if (PinedraPad::cancel()) TFE_Input::setKeyPress(KEY_ESCAPE);
++#endif
+ 		// Special case to support Escape during demo playback
+ 		if (inputMapping_getActionState(IADF_PDA_TOGGLE) == STATE_PRESSED 
+ 			|| TFE_Input::keyPressed(KEY_ESCAPE) 
+@@ -645,6 +651,9 @@ namespace TFE_DarkForces
+ 		menu_handleMousePosition();
+ 		automap_setPdaActive(JTRUE);
+ 
++#ifdef TFE_PINEDRA
++		if (PinedraPad::accept()) TFE_Input::setKeyPress(KEY_SPACE);
++#endif
+ 		if (TFE_Input::keyPressed(KEY_SPACE))
+ 		{
+ 			if (TFE_Input::keyDown(KEY_LSHIFT) || TFE_Input::keyDown(KEY_RSHIFT))
+@@ -706,6 +715,20 @@ namespace TFE_DarkForces
+ 			}
+ 		}
+ 
++#ifdef TFE_PINEDRA
++		if (s_pdaMode == PDA_MODE_MAP || s_pdaMode == PDA_MODE_BRIEF)
++		{
++			if (PinedraPad::held(CONTROLLER_BUTTON_DPAD_UP)) s_simulatePressed = PDA_BTN_PANUP;
++			if (PinedraPad::held(CONTROLLER_BUTTON_DPAD_DOWN)) s_simulatePressed = PDA_BTN_PANDOWN;
++		}
++		if (s_pdaMode == PDA_MODE_MAP)
++		{
++			if (PinedraPad::held(CONTROLLER_BUTTON_DPAD_LEFT)) s_simulatePressed = PDA_BTN_PANLEFT;
++			if (PinedraPad::held(CONTROLLER_BUTTON_DPAD_RIGHT)) s_simulatePressed = PDA_BTN_PANRIGHT;
++			if (TFE_Input::buttonDown(CONTROLLER_BUTTON_LEFTSHOULDER)) s_simulatePressed = PDA_BTN_ZOOMOUT;
++			if (TFE_Input::buttonDown(CONTROLLER_BUTTON_RIGHTSHOULDER)) s_simulatePressed = PDA_BTN_ZOOMIN;
++		}
++#endif
+ 		pda_handleButtons();
+ 	}
+ 
+diff --git a/TheForceEngine/TFE_DarkForces/Landru/cutscene.cpp b/TheForceEngine/TFE_DarkForces/Landru/cutscene.cpp
+index b2ac86a63daeeaa048ec8274c4b5f309f2b2f84c..5609f12d75c1544a98af5f1916a0c13a04971357 100644
+--- a/TheForceEngine/TFE_DarkForces/Landru/cutscene.cpp
++++ b/TheForceEngine/TFE_DarkForces/Landru/cutscene.cpp
+@@ -1,3 +1,6 @@
++#ifdef TFE_PINEDRA
++#include "PinedraPad.h"
++#endif
+ //============================================================================
+ // Dark Forces cutscene dispatch
+ //============================================================================
+@@ -746,6 +749,9 @@ namespace TFE_DarkForces
+ 		// Skip check comes first so the user's "get me out of here" press
+ 		// is responsive even if the decoder is busy. We special-case
+ 		// Alt+Enter (fullscreen toggle) so it doesn't double as a skip.
++#ifdef TFE_PINEDRA
++		if (PinedraPad::start() || PinedraPad::accept() || PinedraPad::cancel()) TFE_Input::setKeyPress(KEY_ESCAPE);
++#endif
+ 		if (TFE_Input::keyPressed(KEY_ESCAPE) ||
+ 			(TFE_Input::keyPressed(KEY_RETURN) && !TFE_Input::keyDown(KEY_LALT) && !TFE_Input::keyDown(KEY_RALT)) ||
+ 			TFE_Input::keyPressed(KEY_SPACE))
+diff --git a/TheForceEngine/TFE_DarkForces/Landru/cutscene_player.cpp b/TheForceEngine/TFE_DarkForces/Landru/cutscene_player.cpp
+index 798c0524863813716b926fbbcc2becb41e1b4ad1..b52374b85694f493db29512021e420fb23638258 100644
+--- a/TheForceEngine/TFE_DarkForces/Landru/cutscene_player.cpp
++++ b/TheForceEngine/TFE_DarkForces/Landru/cutscene_player.cpp
+@@ -1,3 +1,6 @@
++#ifdef TFE_PINEDRA
++#include "PinedraPad.h"
++#endif
+ #include "cutscene_player.h"
+ #include "cutscene_film.h"
+ #include "lcanvas.h"
+@@ -210,6 +213,9 @@ namespace TFE_DarkForces
+ 
+ 		// TFE: Added since inputs can be skipped at low framerates.
+ 		// Ignore Enter key if player is pressing Alt-Enter (to switch between windowed and fullscreen)
++#ifdef TFE_PINEDRA
++		if (PinedraPad::start() || PinedraPad::accept() || PinedraPad::cancel()) TFE_Input::setKeyPress(KEY_ESCAPE);
++#endif
+ 		if (TFE_Input::keyPressed(KEY_ESCAPE) || (TFE_Input::keyPressed(KEY_RETURN) && !TFE_Input::keyDown(KEY_LALT) 
+ 			&& !TFE_Input::keyDown(KEY_RALT)))
+ 		{
+diff --git a/TheForceEngine/TFE_DarkForces/darkForcesMain.cpp b/TheForceEngine/TFE_DarkForces/darkForcesMain.cpp
+index 205cdb472fbd5f1e12f5c47143f71ed74bfdcef5..51076abf198572bcb3eea210e33a6a076195cd38 100644
+--- a/TheForceEngine/TFE_DarkForces/darkForcesMain.cpp
++++ b/TheForceEngine/TFE_DarkForces/darkForcesMain.cpp
+@@ -222,6 +222,13 @@ namespace TFE_DarkForces
+ 		LangHotkeys langKeys;
+ 	};
+ 	static RunGameState   s_runGameState = {};
++#ifdef TFE_PINEDRA
++	bool hasMenuCursor()
++	{
++		return s_runGameState.state == GSTATE_AGENT_MENU || s_runGameState.state == GSTATE_BRIEFING ||
++			(s_runGameState.state == GSTATE_MISSION && (escapeMenu_isOpen() || pda_isOpen()));
++	}
++#endif
+ 	static SharedGameState s_sharedState = {};
+ 
+ 	/////////////////////////////////////////////
+@@ -388,7 +395,9 @@ namespace TFE_DarkForces
+ 		TFE_Sprite_Jedi::freeAll();
+ 		TFE_Model_Jedi::freeAll();
+ 		reticle_enable(false);
++#ifndef TFE_PINEDRA
+ 		texturepacker_reset();
++#endif
+ 		freeLevelScript();
+ 
+ 		TFE_MidiPlayer::resume();
+diff --git a/TheForceEngine/TFE_DarkForces/darkForcesMain.h b/TheForceEngine/TFE_DarkForces/darkForcesMain.h
+index 8871bae16d90e27fef5adfd9cb7f2d48f548b5ac..02519b9040b8050653450870d999108e30864f66 100644
+--- a/TheForceEngine/TFE_DarkForces/darkForcesMain.h
++++ b/TheForceEngine/TFE_DarkForces/darkForcesMain.h
+@@ -25,6 +25,9 @@ namespace TFE_DarkForces
+ 		void getModList(char* modList) override;
+ 	};
+ 
++#ifdef TFE_PINEDRA
++	bool hasMenuCursor();
++#endif
+ 	void loadAgentAndLevelData();
+ 	extern void saveLevelStatus();
+ 	void enableCutscenes(JBool enable);
+diff --git a/TheForceEngine/TFE_DarkForces/hud.cpp b/TheForceEngine/TFE_DarkForces/hud.cpp
+index 6280639576797348cc73d986f604b63eda5777c7..8a6f56948d49a3b0a829efc9feb8db12bd9faab4 100644
+--- a/TheForceEngine/TFE_DarkForces/hud.cpp
++++ b/TheForceEngine/TFE_DarkForces/hud.cpp
+@@ -1,3 +1,6 @@
++#ifdef TFE_PINEDRA_GPU
++#include "PinedraGpu.h"
++#endif
+ #include "hud.h"
+ #include "time.h"
+ #include "automap.h"
+@@ -269,8 +272,12 @@ namespace TFE_DarkForces
+ 
+ 	bool hud_reloadTextures()
+ 	{
++#ifdef TFE_PINEDRA
++		constexpr bool enableHdHud = false;
++#else
+ 		const bool enableHdHud = TFE_Settings::getEnhancementsSettings()->enableHdHud && TFE_Settings::getGraphicsSettings()->colorMode == COLORMODE_TRUE_COLOR &&
+ 			TFE_Settings::getGraphicsSettings()->rendererIndex == RENDERER_HARDWARE;
++#endif
+ 
+ 		for (s32 i = 0; i < HudScale_Count; i++)
+ 		{
+@@ -327,18 +334,23 @@ namespace TFE_DarkForces
+ 		s_hudMessage[0] = 0;
+ 		s_hudFont = nullptr;
+ 
++#ifdef TFE_PINEDRA
++		constexpr bool enableHdHud = false;
++#else
+ 		const bool enableHdHud = TFE_Settings::getEnhancementsSettings()->enableHdHud && TFE_Settings::getGraphicsSettings()->colorMode == COLORMODE_TRUE_COLOR &&
+ 			TFE_Settings::getGraphicsSettings()->rendererIndex == RENDERER_HARDWARE;
++#endif
+ 
+ 		if (TFE_Paths::getFilePath(c_fontName[HudFont_Main], &filePath))
+ 		{
+ 			s_fontList[HudFont_Main] = font_load(&filePath);
+ 		}
++#ifndef TFE_PINEDRA
+ 		if (TFE_Paths::getFilePath(c_fontName[HudFont_Main_Hd], &filePath))
+ 		{
+ 			s_fontList[HudFont_Main_Hd] = font_load(&filePath);
+ 		}
+-
++#endif
+ 		if (enableHdHud && s_fontList[HudFont_Main_Hd])
+ 		{
+ 			s_hudScaleFactors[HudScale_HudFnt] = 2;
+@@ -364,8 +376,12 @@ namespace TFE_DarkForces
+ 				
+ 	void hud_loadGraphics()
+ 	{
++#ifdef TFE_PINEDRA
++		constexpr bool enableHdHud = false;
++#else
+ 		const bool enableHdHud = TFE_Settings::getEnhancementsSettings()->enableHdHud && TFE_Settings::getGraphicsSettings()->colorMode == COLORMODE_TRUE_COLOR && 
+ 			TFE_Settings::getGraphicsSettings()->rendererIndex == RENDERER_HARDWARE;
++#endif
+ 		for (s32 i = HudFont_Ammo; i < HudScale_Count; i++)
+ 		{
+ 			// TODO: Hardcoded.
+@@ -376,6 +392,9 @@ namespace TFE_DarkForces
+ 		// It is ok if they don't exist.
+ 		for (s32 i = 0; i < HudTex_Count; i++)
+ 		{
++#ifdef TFE_PINEDRA
++			if (i >= HudTex_StatusL_Hd) { break; }
++#endif
+ 			s_texIndex[i] = hud_loadTexture(c_texIndexedName[i], i >= HudTex_StatusL_Hd);
+ 			if (s_texIndex[i])
+ 			{
+@@ -393,6 +412,9 @@ namespace TFE_DarkForces
+ 
+ 		for (s32 i = HudFont_Ammo; i < HudFont_Count; i++)
+ 		{
++#ifdef TFE_PINEDRA
++			if (i >= HudFont_Ammo_Hd) { break; }
++#endif
+ 			s_fontList[i] = hud_loadFont(c_fontName[i]);
+ 		}
+ 		s_hudMainAmmoFont  = enableHdHud && s_fontList[HudFont_Ammo_Hd]   ? s_fontList[HudFont_Ammo_Hd]   : s_fontList[HudFont_Ammo];
+@@ -405,7 +427,9 @@ namespace TFE_DarkForces
+ 		if (s_hudHealthFont    == s_fontList[HudFont_Health]) { s_hudScaleFactors[HudScale_HelNumFnt] = 1; }
+ 
+ 		// Set the index range in the texture packer, so HUD status textures are properly setup for true-color indexing.
++#ifndef TFE_PINEDRA
+ 		texturepacker_setIndexStart(HUD_COLORS_START);
++#endif
+ 
+ 		// Gracefully handle 'StatusLf' or 'StatusRt' not loading correctly.
+ 		// The original code just crashes (probably) in this case.
+@@ -443,9 +467,11 @@ namespace TFE_DarkForces
+ 		#endif
+ 
+ 		// TFE:
++#ifndef TFE_PINEDRA
+ 		// Load the caps
+ 		s_hudCapLeft  = hud_loadTexture("HudStatusLeftAddon.bm");
+ 		s_hudCapRight = hud_loadTexture("HudStatusRightAddon.bm");
++#endif
+ 	}
+ 		
+ 	void hud_updateBasePalette(u8* srcBuffer, s32 offset, s32 count)
+@@ -908,8 +934,12 @@ namespace TFE_DarkForces
+ 		if (!s_hudStatusL || !s_hudStatusR) { return; }
+ 
+ 		// Fix-up textures/fonts on change.
++#ifdef TFE_PINEDRA
++		constexpr bool enableHdHud = false;
++#else
+ 		const bool enableHdHud = TFE_Settings::getEnhancementsSettings()->enableHdHud && TFE_Settings::getGraphicsSettings()->colorMode == COLORMODE_TRUE_COLOR &&
+ 			TFE_Settings::getGraphicsSettings()->rendererIndex == RENDERER_HARDWARE;
++#endif
+ 		if ((s_hudStatusL == s_texIndex[HudTex_StatusL_Hd] && TFE_Settings::getGraphicsSettings()->rendererIndex != RENDERER_HARDWARE) ||
+ 			(enableHdHud && s_hudStatusL == s_texIndex[HudTex_StatusL] && s_texIndex[HudTex_StatusL_Hd]))
+ 		{
+@@ -1327,7 +1357,12 @@ namespace TFE_DarkForces
+ 				{
+ 					s32 charIndex = c - font->minChar;
+ 					TextureData* glyph = &font->glyphs[charIndex];
+-					blitTextureToScreenScaledText(glyph, rect, floor16(xf), floor16(yf), xScale, yScale, framebuffer);
++#ifdef TFE_PINEDRA_GPU
++					if (!PinedraGpu::glyph(glyph, rect, floor16(xf), floor16(yf), xScale, yScale, framebuffer))
++#endif
++					{
++						blitTextureToScreenScaledText(glyph, rect, floor16(xf), floor16(yf), xScale, yScale, framebuffer);
++					}
+ 					xf += mul16(intToFixed16(font->horzSpacing + glyph->width), xScale);
+ 				}
+ 				msg++;
+@@ -1439,6 +1474,9 @@ namespace TFE_DarkForces
+ 			(elem->flags & OBF_TRANS) ? JTRUE : JFALSE,
+ 			JFALSE
+ 		};
++#ifdef TFE_PINEDRA_GPU
++		if (PinedraGpu::hud(&image, (DrawRect*)rect, x0, y0, xScale, yScale, framebuffer)) { return; }
++#endif
+ 		blitTextureToScreenScaled(&image, (DrawRect*)rect, x0, y0, xScale, yScale, framebuffer);
+ 	}
+ 
+diff --git a/TheForceEngine/TFE_DarkForces/mission.cpp b/TheForceEngine/TFE_DarkForces/mission.cpp
+index e8c317c270095f1ad624a9be57ad4ee389df1d16..ff2fe1246140c672a3ae3e73d6406f8af32c7f69 100644
+--- a/TheForceEngine/TFE_DarkForces/mission.cpp
++++ b/TheForceEngine/TFE_DarkForces/mission.cpp
+@@ -1,4 +1,7 @@
+ #include "mission.h"
++#ifdef TFE_PINEDRA_GPU
++#include "PinedraGpu.h"
++#endif
+ #include "agent.h"
+ #include "animLogic.h"
+ #include "automap.h"
+@@ -256,7 +259,9 @@ namespace TFE_DarkForces
+ 		}
+ 		TFE_RenderBackend::setPalette(levelPalette);
+ 		TFE_Jedi::renderer_setSourcePalette(levelPalette);
++#ifndef TFE_PINEDRA
+ 		texturepacker_setConversionPalette(1, 6, s_levelPalette);
++#endif
+ 
+ 		// TFE
+ 		if (TFE_Settings::getGraphicsSettings()->colorMode == COLORMODE_TRUE_COLOR)
+@@ -575,7 +580,41 @@ namespace TFE_DarkForces
+ 				TFE_MidiPlayer::pause();
+ 			}
+ 
+-			// Grab the current framebuffer in case in changed.
++#ifdef TFE_PINEDRA
++			// Resize before taking the framebuffer pointer. Menus hold a snapshot
++			// at the old resolution until gameplay resumes.
++			if (s_missionMode == MISSION_MODE_MAIN && !escapeMenu_isOpen() && !pda_isOpen() && !cutscene_isPlaying())
++			{
++				auto* graphics = TFE_Settings::getGraphicsSettings();
++				if (TFE_Input::keyPressed(KEY_F10) && !TFE_Input::keyModDown(KEYMOD_ALT) && !TFE_FrontEndUI::isConsoleOpen())
++				{
++#ifdef TFE_PINEDRA_GPU
++					if (graphics->classicFloat() && !graphics->pinedraGpu)
++					{
++						graphics->pinedraGpu = true;
++						hud_sendTextMessage(graphics->gpuName(), 1);
++					}
++					else
++#endif
++					{
++						graphics->setClassicFloat(!graphics->classicFloat());
++					}
++				}
++				if (graphics->classicFloat() != renderer_usesFloat())
++				{
++					render_setResolution();
++					automap_resetScale();
++#ifdef TFE_PINEDRA_GPU
++					if (graphics->pinedraGpu) { hud_sendTextMessage(graphics->gpuName(), 1); }
++					else
++#endif
++					{
++						hud_sendTextMessage(graphics->classicFloat() ? "Classic Float 640x400" : "Classic Fixed 320x200", 1);
++					}
++				}
++			}
++#endif
++			// Grab the current framebuffer in case it changed.
+ 			s_framebuffer = vfb_getCpuBuffer();
+ 			TFE_Jedi::beginRender();
+ 
+@@ -653,6 +692,9 @@ namespace TFE_DarkForces
+ 			else
+ 			{
+ 				// TFE: Gpu Renderer.
++#ifdef TFE_PINEDRA_GPU
++				PinedraGpu::setFlash(0, 0, 0);
++#endif
+ 				Vec3f lumMaskGpu = { 0 };
+ 				Vec3f palFxGpu = { 0 };
+ 				TFE_Jedi::renderer_setPalFx(&lumMaskGpu, &palFxGpu);
+@@ -896,7 +938,17 @@ namespace TFE_DarkForces
+ 		s_lumMaskChanged = JFALSE;
+ 		if (s_screenFxEnabled)
+ 		{
+-			if (s_healthFxLevel || s_shieldFxLevel || s_flashFxLevel)
++			bool paletteFlash = s_healthFxLevel || s_shieldFxLevel || s_flashFxLevel;
++#ifdef TFE_PINEDRA_GPU
++			// A brightness fade must still darken the flash itself, so keep
++			// the original palette operation when both effects coincide.
++			if ((!s_screenBrightnessEnabled || s_screenBrightness >= ONE_16) &&
++				PinedraGpu::setFlash(s_healthFxLevel, s_shieldFxLevel, s_flashFxLevel))
++			{
++				paletteFlash = false;
++			}
++#endif
++			if (paletteFlash)
+ 			{
+ 				if (!copiedPalette)
+ 				{
+@@ -1464,6 +1516,7 @@ namespace TFE_DarkForces
+ 				weapon_holster();
+ 			}
+ 
++#ifndef TFE_PINEDRA
+ 			if (inputMapping_getActionState(IADF_HD_ASSET_TOGGLE) == STATE_PRESSED)
+ 			{
+ 				const char* msg = TFE_System::getMessage(TFE_MSG_HD);
+@@ -1477,7 +1530,7 @@ namespace TFE_DarkForces
+ 				TFE_FrontEndUI::setMenuReturnState(APP_STATE_GAME);
+ 				TFE_FrontEndUI::toggleEnhancements();
+ 			}
+-
++#endif
+ 			if (inputMapping_getActionState(IADF_AUTOMOUNT_TOGGLE) == STATE_PRESSED)
+ 			{
+ 				s_config.wpnAutoMount = ~s_config.wpnAutoMount;
+diff --git a/TheForceEngine/TFE_DarkForces/playerCollision.cpp b/TheForceEngine/TFE_DarkForces/playerCollision.cpp
+index f9039ce057a7fe666451cd82a5d66f1870fad401..a737bf73526f0dcda9aac5a9ed2c48e766877eb7 100644
+--- a/TheForceEngine/TFE_DarkForces/playerCollision.cpp
++++ b/TheForceEngine/TFE_DarkForces/playerCollision.cpp
+@@ -715,7 +715,9 @@ namespace TFE_DarkForces
+ 		// Reset to 0 on all collisions to ensure replay consistency. 
+ 		s_collisionFrameSector = 0;
+ 		s_collisionFrameWall = 0;
++#ifndef TFE_PINEDRA
+ 		CCMD("exportTexture", console_exportTexture, 0, "Export the texture at the center of the screen.");
++#endif
+ 	}
+ 
+ 	const char* getTextureName(TextureData* hitTex)
+diff --git a/TheForceEngine/TFE_DarkForces/weapon.cpp b/TheForceEngine/TFE_DarkForces/weapon.cpp
+index 13d9d37bc8807c366ba5e9d60a953730e810bc7d..299596076ba1d1db69a639a4c7f420c98cbca4ba 100644
+--- a/TheForceEngine/TFE_DarkForces/weapon.cpp
++++ b/TheForceEngine/TFE_DarkForces/weapon.cpp
+@@ -1,3 +1,6 @@
++#ifdef TFE_PINEDRA_GPU
++#include "PinedraGpu.h"
++#endif
+ #include "weapon.h"
+ #include "player.h"
+ #include "pickup.h"
+@@ -1064,13 +1067,18 @@ namespace TFE_DarkForces
+ 					y = dispHeight + 2 - texHeight;
+ 				}
+ 
+-				if (atten && !s_weaponLight)
++#ifdef TFE_PINEDRA_GPU
++				if (!PinedraGpu::weapon(tex, rect, x, y, xScale, yScale, s_weaponLight ? nullptr : atten, display))
++#endif
+ 				{
+-					blitTextureToScreenLitScaled(tex, rect, x, y, xScale, yScale, atten, display, JTRUE);
+-				}
+-				else
+-				{
+-					blitTextureToScreenScaled(tex, rect, x, y, xScale, yScale, display, JTRUE);
++					if (atten && !s_weaponLight)
++					{
++						blitTextureToScreenLitScaled(tex, rect, x, y, xScale, yScale, atten, display, JTRUE);
++					}
++					else
++					{
++						blitTextureToScreenScaled(tex, rect, x, y, xScale, yScale, display, JTRUE);
++					}
+ 				}
+ 			}
+ 		}
+@@ -1109,13 +1117,18 @@ namespace TFE_DarkForces
+ 				x = floor16(mul16(xScale, intToFixed16(x))) + vfb_getWidescreenOffset();
+ 				y = floor16(yScale + mul16(yScale, intToFixed16(y)));
+ 
+-				if (atten && !s_weaponLight)
++#ifdef TFE_PINEDRA_GPU
++				if (!PinedraGpu::weapon(tex, rect, x, y, xScale, yScale, s_weaponLight ? nullptr : atten, display))
++#endif
+ 				{
+-					blitTextureToScreenLitScaled(tex, rect, x, y, xScale, yScale, atten, display, JTRUE);
+-				}
+-				else
+-				{
+-					blitTextureToScreenScaled(tex, rect, x, y, xScale, yScale, display, JTRUE);
++					if (atten && !s_weaponLight)
++					{
++						blitTextureToScreenLitScaled(tex, rect, x, y, xScale, yScale, atten, display, JTRUE);
++					}
++					else
++					{
++						blitTextureToScreenScaled(tex, rect, x, y, xScale, yScale, display, JTRUE);
++					}
+ 				}
+ 			}
+ 		}
+diff --git a/TheForceEngine/TFE_FileSystem/paths-posix.cpp b/TheForceEngine/TFE_FileSystem/paths-posix.cpp
+index d39c3371f2a2d70b619bc4a41d68767d2e467f48..f3dcad326b78ed7d3538b88f08e3ebbff9621747 100644
+--- a/TheForceEngine/TFE_FileSystem/paths-posix.cpp
++++ b/TheForceEngine/TFE_FileSystem/paths-posix.cpp
+@@ -413,6 +413,8 @@ namespace TFE_Paths
+ 			std::vector<string> fileList;
+ 			char dir[TFE_MAX_PATH];
+ 			sprintf(dir, "%s%s%s", s_searchPaths[p].c_str(), subdirectory, "/");
++			// Optional mod subdirectories need not exist in a retail installation.
++			if (!FileUtil::directoryExists(dir)) { continue; }
+ 			FileUtil::readDirectory(dir, ext, fileList);
+ 
+ 			// Add each file in the fileList to the result
 diff --git a/TheForceEngine/TFE_ForceScript/CMakeLists.txt b/TheForceEngine/TFE_ForceScript/CMakeLists.txt
 index 68a6504b0213b554cc738c1e2356ee34144dc985..97498284b247baa28cc68bee803b58742e1d079c 100644
 --- a/TheForceEngine/TFE_ForceScript/CMakeLists.txt
@@ -59,21 +1593,306 @@ index 68a6504b0213b554cc738c1e2356ee34144dc985..97498284b247baa28cc68bee803b5874
  endif()
  
 diff --git a/TheForceEngine/TFE_FrontEndUI/frontEndUi.cpp b/TheForceEngine/TFE_FrontEndUI/frontEndUi.cpp
-index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..cdc1475a783a2f3c00fc02b090f40a4f4f361911 100644
+index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be06428676301 100644
 --- a/TheForceEngine/TFE_FrontEndUI/frontEndUi.cpp
 +++ b/TheForceEngine/TFE_FrontEndUI/frontEndUi.cpp
-@@ -3028,6 +3028,11 @@ namespace TFE_FrontEndUI
+@@ -1,4 +1,7 @@
+ #include "frontEndUi.h"
++#ifdef TFE_GPU_3D
++#include "PinedraVideo.h"
++#endif
+ #include "console.h"
+ #include <algorithm>
+ #include "profilerView.h"
+@@ -27,6 +30,9 @@
+ #include <TFE_Input/replay.h>
+ #include <TFE_Asset/imageAsset.h>
+ #include <TFE_Ui/ui.h>
++#ifdef TFE_PINEDRA
++#include <TFE_Ui/imGUI/imgui_internal.h>
++#endif
+ #include <TFE_Ui/markdown.h>
+ #include <TFE_System/tfeMessage.h>
+ #include <TFE_System/utf8.h>
+@@ -682,6 +688,7 @@ namespace TFE_FrontEndUI
+ 			ImGui::End();
+ 			ImGui::PopFont();
+ 
++#ifndef TFE_PINEDRA
+ 			if (s_appState == APP_STATE_SET_DEFAULTS)
+ 			{
+ 				DisplayInfo displayInfo;
+@@ -735,6 +742,7 @@ namespace TFE_FrontEndUI
+ 				ImGui::PopFont();
+ 			}
+ 			else
++#endif
+ 			{
+ 				s32 menuHeight = (textHeight + 24) * s_menuItemCount + 4;
+ 
+@@ -837,8 +845,21 @@ namespace TFE_FrontEndUI
+ 
+ 			ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+ 			ImGui::SetNextWindowSize(ImVec2(c_menuWidth * s_uiScale, f32(h)));
++#ifdef TFE_PINEDRA
++			// Show initial focus even when Select opened the window without a direction.
++			if (ImGui::GetIO().BackendFlags & ImGuiBackendFlags_HasGamepad)
++				ImGui::GetCurrentContext()->NavDisableHighlight = false;
++			const bool padReady = !s_bindingPopupOpen && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
++			const bool sidebar = padReady && buttonPressed(CONTROLLER_BUTTON_LEFTSHOULDER);
++			if (sidebar) ImGui::SetNextWindowFocus();
++#endif
+ 			ImGui::Begin("##Sidebar", &active, window_flags);
+ 
++#ifdef TFE_PINEDRA
++			if (sidebar || ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
++			const bool padSettings = padReady && (buttonPressed(CONTROLLER_BUTTON_RIGHTSHOULDER) ||
++				(ImGui::IsWindowFocused() && buttonPressed(CONTROLLER_BUTTON_A)));
++#endif
+ 			ImVec2 sideBarButtonSize(144*s_uiScale, 24*s_uiScale);
+ 			ImGui::PushFont(s_dialogFont);
+ 			if (ImGui::Button("About", sideBarButtonSize))
+@@ -853,12 +874,14 @@ namespace TFE_FrontEndUI
+ 				TFE_Settings::writeToDisk();
+ 				inputMapping_serialize();
+ 			}
++#ifndef TFE_PINEDRA
+ 			if (ImGui::Button("Enhancements", sideBarButtonSize))
+ 			{
+ 				s_configTab = CONFIG_ENHANCEMENTS;
+ 				TFE_Settings::writeToDisk();
+ 				inputMapping_serialize();
+ 			}
++#endif
+ 			if (ImGui::Button("Save", sideBarButtonSize))
+ 			{
+ 				s_configTab = CONFIG_SAVE;
+@@ -916,12 +939,14 @@ namespace TFE_FrontEndUI
+ 				TFE_Settings::writeToDisk();
+ 				inputMapping_serialize();
+ 			}
++#ifndef TFE_PINEDRA
+ 			if (ImGui::Button("Developer", sideBarButtonSize))
+ 			{
+ 				s_configTab = CONFIG_DEVELOPER;
+ 				TFE_Settings::writeToDisk();
+ 				inputMapping_serialize();
+ 			}
++#endif
+ 			ImGui::Separator();
+ 			if (ImGui::Button("Return", sideBarButtonSize))
+ 			{
+@@ -943,6 +968,10 @@ namespace TFE_FrontEndUI
+ 				inputMapping_serialize();
+ 				s_selectedModCmd[0] = 0;
+ 			}
++#ifdef TFE_PINEDRA
++			ImGui::Separator();
++			ImGui::TextUnformatted("A  Choose\nB  Back\nL1 Tabs\nR1 Settings\nX  Up\nY  Down\nRS Move\nR3 Click");
++#endif
+ 			ImGui::PopFont();
+ 
+ 			ImGui::End();
+@@ -954,6 +983,10 @@ namespace TFE_FrontEndUI
+ 				tabWidth = s32(414*s_uiScale);
+ 			}
+ 
++#ifdef TFE_GPU_3D
++			if (s_configTab == CONFIG_GRAPHICS || s_configTab == CONFIG_HUD)
++				tabWidth = std::min(int(w - 160*s_uiScale), 488);
++#endif
+ 			// Avoid annoying scrollbars...
+ 			if (s_configTab == CONFIG_SAVE || s_configTab == CONFIG_LOAD)
+ 			{
+@@ -963,7 +996,14 @@ namespace TFE_FrontEndUI
+ 			ImGui::SetNextWindowPos(ImVec2(160.0f*s_uiScale, 0.0f));
+ 			if (s_configTab != CONFIG_A11Y) { ImGui::SetNextWindowSize(ImVec2(f32(tabWidth), f32(h))); }
+ 			ImGui::SetNextWindowBgAlpha(0.95f);
++#ifdef TFE_PINEDRA
++			window_flags |= ImGuiWindowFlags_NoFocusOnAppearing;
++			if (padSettings) ImGui::SetNextWindowFocus();
++#endif
+ 			ImGui::Begin("##Settings", &active, window_flags);
++#ifdef TFE_PINEDRA
++			if (padSettings) ImGui::SetKeyboardFocusHere();
++#endif
+ 
+ 			ImGui::PushFont(s_dialogFont);
+ 			ImGui::LabelText("##ConfigLabel", "%s", c_configLabels[s_configTab]);
+@@ -978,9 +1018,11 @@ namespace TFE_FrontEndUI
+ 			case CONFIG_GAME:
+ 				configGame();
+ 				break;
++#ifndef TFE_PINEDRA
+ 			case CONFIG_ENHANCEMENTS:
+ 				forceTextureUpdate = configEnhancements();
+ 				break;
++#endif
+ 			case CONFIG_SAVE:
+ 				configSave();
+ 				break;
+@@ -1008,9 +1050,11 @@ namespace TFE_FrontEndUI
+ 			case CONFIG_A11Y:
+ 				configA11y(tabWidth, h);
+ 				break;
++#ifndef TFE_PINEDRA
+ 			case CONFIG_DEVELOPER:
+ 				configDeveloper();
+ 				break;
++#endif
+ 			};
+ 			renderBackground(forceTextureUpdate);
+ 
+@@ -1485,6 +1529,7 @@ namespace TFE_FrontEndUI
+ 	}
+ 
+ 	// Expose the function to toggle enhancements.
++#ifndef TFE_PINEDRA
+ 	bool toggleEnhancements()
+ 	{
+ 		if (enhanceGOBExists())
+@@ -1501,7 +1546,6 @@ namespace TFE_FrontEndUI
+ 		}
+ 		return false;
+ 	}
+-
+ 	bool configEnhancements()
+ 	{
+ 		s32 browseWinOpen = -1;
+@@ -1607,6 +1651,7 @@ namespace TFE_FrontEndUI
+ 
+ 		return forceTextureUpdate;
+ 	}
++#endif
+ 
+ 	///////////////////////////////////////////////////////////////////////////////
+ 	// Save / Load UI
+@@ -2798,18 +2843,22 @@ namespace TFE_FrontEndUI
+ 				inputMapping("Headwave",          IADF_HEADWAVE_TOGGLE);
+ 				inputMapping("HUD Toggle",        IADF_HUD_TOGGLE);
+ 				inputMapping("Holster Weapon",    IADF_HOLSTER_WEAPON);
++#ifndef TFE_PINEDRA
+ 				inputMapping("HD Asset Toggle",   IADF_HD_ASSET_TOGGLE);
++#endif
+ 				inputMapping("Automount Toggle",  IADF_AUTOMOUNT_TOGGLE);
+ 				inputMapping("Cycle Prev Weapon", IADF_CYCLEWPN_PREV);
+ 				inputMapping("Cycle Next Weapon", IADF_CYCLEWPN_NEXT);
+ 				inputMapping("Prev Weapon",       IADF_WPN_PREV);
+ 				inputMapping("Pause",             IADF_PAUSE);
+ 				inputMapping("Automap",           IADF_AUTOMAP);
++#ifndef TFE_PINEDRA
+ 				inputMapping("Screenshot",        IADF_SCREENSHOT);
+ 				inputMapping("GIF Recording",     IADF_GIF_RECORD);
+ 				Tooltip("Display a countdown and then start recording a GIF. Press again to stop recording.");
+ 				inputMapping("Instant GIF Record",IADF_GIF_RECORD_NO_COUNTDOWN);
+ 				Tooltip("Start recording immediately without the countdown. Press again to stop recording.");
++#endif
+ 				inputMapping("Playback Speedup",  IADF_DEMO_SPEEDUP);
+ 				inputMapping("Playback Slowdown", IADF_DEMO_SLOWDOWN);
+ 				
+@@ -2871,6 +2920,10 @@ namespace TFE_FrontEndUI
+ 
+ 					KeyboardCode key = TFE_Input::getKeyPressed();
+ 					Button ctrlBtn = TFE_Input::getControllerButtonPressed();
++#ifdef TFE_PINEDRA
++					// A opened the binding picker. Wait for the next press.
++					if (ImGui::IsWindowAppearing()) ctrlBtn = CONTROLLER_BUTTON_UNKNOWN;
++#endif
+ 					MouseButton mouseBtn = TFE_Input::getMouseButtonPressed();
+ 					Axis ctrlAnalog = TFE_Input::getControllerAnalogDown();
+ 
+@@ -3028,6 +3081,34 @@ namespace TFE_FrontEndUI
  
  	void configGraphics()
  	{
 +#ifdef TFE_PINEDRA
-+		ImGui::TextUnformatted("MiSTer / Pinedra - Classic 320 x 200");
-+		ImGui::Checkbox("Show FPS", &TFE_Settings::getGraphicsSettings()->showFps);
-+		return;
++		auto* graphics = TFE_Settings::getGraphicsSettings();
++#ifndef TFE_GPU_3D
++		ImGui::TextUnformatted("MiSTer / Pinedra");
 +#endif
++		ImGui::TextUnformatted("Game renderer (F10 during play)");
++		if (ImGui::RadioButton("Classic Fixed  320 x 200", !graphics->classicFloat())) { graphics->setClassicFloat(false); }
++		bool softwareFloat = graphics->classicFloat();
++#ifdef TFE_PINEDRA_GPU
++		softwareFloat &= !graphics->pinedraGpu;
++#endif
++		if (ImGui::RadioButton("Classic Float  640 x 400", softwareFloat)) { graphics->setClassicFloat(true); }
++#ifdef TFE_PINEDRA_GPU
++		if (ImGui::RadioButton(graphics->gpuName(), graphics->pinedraGpu))
++		{
++			graphics->setClassicFloat(true);
++			graphics->pinedraGpu = true;
++		}
++#endif
++		ImGui::Checkbox("Show FPS", &graphics->showFps);
++		ImGui::SameLine();
++		bool vsync = TFE_System::getVSync();
++		if (ImGui::Checkbox("VSync", &vsync)) TFE_System::setVsync(vsync);
++#ifdef TFE_GPU_3D
++		PinedraVideo::settings();
++#endif
++		return;
++#else
  		TFE_Settings_Graphics* graphics = TFE_Settings::getGraphicsSettings();
  		TFE_Settings_Window* window = TFE_Settings::getWindowSettings();
  		TFE_Settings_Game* game = TFE_Settings::getGameSettings();
+@@ -3366,10 +3447,15 @@ namespace TFE_FrontEndUI
+ 
+ 		const ColorCorrection colorCorrection = { graphics->brightness, graphics->contrast, graphics->saturation, graphics->gamma };
+ 		TFE_RenderBackend::setColorCorrection(graphics->colorCorrection, &colorCorrection, bloomChanged);
++#endif
+ 	}
+ 
+ 	void configHud()
+ 	{
++#ifdef TFE_GPU_3D
++		PinedraVideo::hudSettings();
++		return;
++#else
+ 		TFE_Settings_Hud* hud = TFE_Settings::getHudSettings();
+ 		TFE_Settings_Window* window = TFE_Settings::getWindowSettings();
+ 
+@@ -3408,6 +3494,7 @@ namespace TFE_FrontEndUI
+ 		hud->pixelOffset[0] = clamp(hud->pixelOffset[0], -maxOffset, maxOffset);
+ 		hud->pixelOffset[1] = clamp(hud->pixelOffset[1], -maxOffset, maxOffset);
+ 		hud->pixelOffset[2] = clamp(hud->pixelOffset[2], -maxOffset, maxOffset);
++#endif
+ 	}
+ 
+ 	// Uses a percentage slider (0 - 100%) to adjust a floating point value (0.0 - 1.0).
+@@ -3581,6 +3668,7 @@ namespace TFE_FrontEndUI
+ 			system->returnToModLoader = returnToModLoader;
+ 		}
+ 
++#ifndef TFE_PINEDRA
+ 		f32 labelW = 140 * s_uiScale;
+ 		f32 valueW = 260 * s_uiScale - 10;
+ 		s32 framerate = (s32)system->gifRecordingFramerate;
+@@ -3615,7 +3703,7 @@ namespace TFE_FrontEndUI
+ 				TFE_System::logWrite(LOG_ERROR, "Settings", "Failed to open directory: '%s'", screenshotDir);
+ 			}
+ 		}
+-
++#endif
+ 		const char * resetMsg = "             Reset All Settings";
+ 
+ 		if (ImGui::Button("Reset All Settings"))
+@@ -4076,6 +4164,7 @@ namespace TFE_FrontEndUI
+ 		}
+ 	}
+ 
++#ifndef TFE_PINEDRA
+ 	void setSettingsTemplate(SettingsTemplate temp)
+ 	{
+ 		DisplayInfo displayInfo;
+@@ -4196,6 +4285,7 @@ namespace TFE_FrontEndUI
+ 		TFE_Settings::writeToDisk();
+ 		inputMapping_serialize();
+ 	}
++#endif
+ 
+ 	bool isModUI()
+ 	{
 diff --git a/TheForceEngine/TFE_FrontEndUI/modLoader.cpp b/TheForceEngine/TFE_FrontEndUI/modLoader.cpp
 index eec4322e2fe1fcf72c050e29ec5d57acbae1b98d..8c46b645ea94135b1c61f984aace3b440bba4970 100644
 --- a/TheForceEngine/TFE_FrontEndUI/modLoader.cpp
@@ -87,6 +1906,30 @@ index eec4322e2fe1fcf72c050e29ec5d57acbae1b98d..8c46b645ea94135b1c61f984aace3b44
  
  		ImGui::Separator();
  
+diff --git a/TheForceEngine/TFE_FrontEndUI/profilerView.cpp b/TheForceEngine/TFE_FrontEndUI/profilerView.cpp
+index 909f4137ef240a42694208fadbcc021bc8681a9a..9c97fef983b9b02c13d190334a3620d7ab6e176b 100644
+--- a/TheForceEngine/TFE_FrontEndUI/profilerView.cpp
++++ b/TheForceEngine/TFE_FrontEndUI/profilerView.cpp
+@@ -14,6 +14,13 @@
+ 
+ namespace TFE_ProfilerView
+ {
++#ifndef TFE_PROFILE_ENABLED
++	bool init() { return true; }
++	void destroy() {}
++	void update() {}
++	bool isEnabled() { return false; }
++	void enable(bool) {}
++#else
+ 	static bool s_open = false;
+ 
+ 	bool init()
+@@ -92,4 +99,5 @@ namespace TFE_ProfilerView
+ 	{
+ 		s_open = enable;
+ 	}
++#endif
+ }
 diff --git a/TheForceEngine/TFE_Game/igame.cpp b/TheForceEngine/TFE_Game/igame.cpp
 index 805e75799372151c38754a4ebf1eb3eb790943cd..7bee8f047969c4b4ebe398e7e054320d20efa38f 100644
 --- a/TheForceEngine/TFE_Game/igame.cpp
@@ -110,11 +1953,1184 @@ index 805e75799372151c38754a4ebf1eb3eb790943cd..7bee8f047969c4b4ebe398e7e054320d
  	TFE_Console::addToHistory(res);
  	TFE_Console::addToHistory("-------------------------------------------------------------------");
  }
+diff --git a/TheForceEngine/TFE_Game/reticle.h b/TheForceEngine/TFE_Game/reticle.h
+index 0aa9be6962391c4c9af31a47e08e09c735b66759..4d454a5d95c984fee96fd15bb3d1c02c61478088 100644
+--- a/TheForceEngine/TFE_Game/reticle.h
++++ b/TheForceEngine/TFE_Game/reticle.h
+@@ -6,6 +6,11 @@
+ #include <TFE_Settings/gameSourceData.h>
+ #include <TFE_Memory/memoryRegion.h>
+ 
++#if defined(TFE_GPU_3D)
++void reticle_enable(bool enable);
++#elif defined(TFE_PINEDRA)
++inline void reticle_enable(bool) {}
++#else
+ bool reticle_init();
+ void reticle_destroy();
+ 
+@@ -19,3 +24,4 @@ u32  reticle_getShape();
+ u32  reticle_getShapeCount();
+ void reticle_getColor(f32* color);
+ f32  reticle_getScale();
++#endif
+diff --git a/TheForceEngine/TFE_Input/input.cpp b/TheForceEngine/TFE_Input/input.cpp
+index 6104eba6fab8ba0d4e7a4ca7ebe6b6784afbc343..b71ffe1b2695c3eccbda21f09520a2f6cefa72fa 100644
+--- a/TheForceEngine/TFE_Input/input.cpp
++++ b/TheForceEngine/TFE_Input/input.cpp
+@@ -1,3 +1,7 @@
++#ifdef TFE_PINEDRA
++#include "PinedraPad.h"
++#include "PinedraPointer.h"
++#endif
+ #include <TFE_Input/input.h>
+ #include <TFE_FileSystem/filestream.h>
+ #include <TFE_System/system.h>
+@@ -55,6 +59,10 @@ namespace TFE_Input
+ 	////////////////////////////////////////////////////////
+ 	void endFrame()
+ 	{
++#ifdef TFE_PINEDRA
++		PinedraPad::endFrame();
++		PinedraPad::pointer().pressed = false;
++#endif
+ 		s_mouseWheel[0] = 0;
+ 		s_mouseWheel[1] = 0;
+ 		memset(s_buttonPressed, 0, CONTROLLER_BUTTON_COUNT);
+@@ -362,11 +370,19 @@ namespace TFE_Input
+ 
+ 	bool mouseDown(MouseButton button)
+ 	{
++#ifdef TFE_PINEDRA
++		const auto& cursor = PinedraPad::pointer();
++		if (button == MBUTTON_LEFT && cursor.nativeInput && cursor.down) return true;
++#endif
+ 		return s_mouseDown[button] != 0;
+ 	}
+ 
+ 	bool mousePressed(MouseButton button)
+ 	{
++#ifdef TFE_PINEDRA
++		const auto& cursor = PinedraPad::pointer();
++		if (button == MBUTTON_LEFT && cursor.nativeInput && cursor.pressed) return true;
++#endif
+ 		return s_mousePressed[button] != 0;
+ 	}
+ 
+diff --git a/TheForceEngine/TFE_Input/inputMapping.cpp b/TheForceEngine/TFE_Input/inputMapping.cpp
+index d1a47c6c09a4cd3ca03c916b0ad40c70bd0335f6..e352cfdd2680a80cd2f1d9359be4a5ceaa69ee31 100644
+--- a/TheForceEngine/TFE_Input/inputMapping.cpp
++++ b/TheForceEngine/TFE_Input/inputMapping.cpp
+@@ -18,7 +18,12 @@ namespace TFE_Input
+ 		INPUT_ADD_DEADZONE  = 0x00020002,
+ 		INPUT_ADD_HIGH_DEF  = 0x00020003,
+ 		INPUT_DEMO_CONFIG   = 0x00020004,
++#ifdef TFE_PINEDRA
++		INPUT_PAD_MENUS = 0x00020005,
++		INPUT_CUR_VERSION = INPUT_PAD_MENUS
++#else
+ 		INPUT_CUR_VERSION = INPUT_DEMO_CONFIG
++#endif
+ 	};
+ 
+ 	static const char* c_inputRemappingName = "tfe_input_remapping.bin";
+@@ -129,6 +134,44 @@ namespace TFE_Input
+ 
+ 	static InputConfig s_inputConfig = { 0 };
+ 	static ActionState s_actions[IA_COUNT];
++#ifdef TFE_PINEDRA
++	static InputBinding s_padMenuBinds[] =
++	{
++		{ IADF_MENU_TOGGLE, ITYPE_CONTROLLER, CONTROLLER_BUTTON_START },
++		{ IAS_SYSTEM_MENU,  ITYPE_CONTROLLER, CONTROLLER_BUTTON_BACK },
++		{ IADF_PDA_TOGGLE,  ITYPE_CONTROLLER, CONTROLLER_BUTTON_LEFTSTICK },
++	};
++
++	// Existing installations have the desktop bindings. Only fill unassigned
++	// buttons and migrate once so removing a default in Input stays effective.
++	static void addPadMenus()
++	{
++		for (auto& binding : s_padMenuBinds)
++		{
++			bool used = false;
++			u32 slot = s_inputConfig.bindCount;
++			for (u32 i = 0; i < s_inputConfig.bindCount; ++i)
++			{
++				const auto& b = s_inputConfig.binds[i];
++				if (b.type != ITYPE_CONTROLLER) continue;
++				if (b.ctrlBtn == binding.ctrlBtn) { used = true; break; }
++				// Input shows only two slots. Keep the desktop shortcut as a
++				// secondary alias behind the keyboard and MiSTer bindings.
++				if (b.action == binding.action &&
++					((b.action == IAS_SYSTEM_MENU && b.ctrlBtn == CONTROLLER_BUTTON_RIGHTSTICK) ||
++					 (b.action == IADF_MENU_TOGGLE && b.ctrlBtn == CONTROLLER_BUTTON_GUIDE))) slot = i;
++			}
++			if (used) continue;
++			if (slot < s_inputConfig.bindCount)
++			{
++				InputBinding alias = s_inputConfig.binds[slot];
++				s_inputConfig.binds[slot] = binding;
++				inputMapping_addBinding(&alias);
++			}
++			else inputMapping_addBinding(&binding);
++		}
++	}
++#endif
+ 	int replayCounter = 0;
+ 	int maxReplayCounter = 0;
+ 	vector <KeyboardCode> currentKeys;
+@@ -300,6 +343,9 @@ namespace TFE_Input
+ 			inputMapping_addBinding(&s_defaultKeyboardBinds[IADF_DEMO_SLOWDOWN]);
+ 		}
+ 
++#ifdef TFE_PINEDRA
++		if (version < INPUT_PAD_MENUS) addPadMenus();
++#endif
+ 		return true;
+ 	}
+ 
+@@ -327,6 +373,9 @@ namespace TFE_Input
+ 		{
+ 			inputMapping_addBinding(&s_defaultControllerBinds[i]);
+ 		}
++#ifdef TFE_PINEDRA
++		addPadMenus();
++#endif
+ 	}
+ 
+ 	void inputMapping_endFrame()
+diff --git a/TheForceEngine/TFE_Input/replay.cpp b/TheForceEngine/TFE_Input/replay.cpp
+index 9dbe5144f61190fcc01c3d5b587f02eb7c09f9c8..d6ae5b23454e6bfdb43a8ef5ad71a3626d278a92 100644
+--- a/TheForceEngine/TFE_Input/replay.cpp
++++ b/TheForceEngine/TFE_Input/replay.cpp
+@@ -847,8 +847,9 @@ namespace TFE_Input
+ 		// Ensure we are always in GPU mode for consistency
+ 		TFE_Settings_Graphics* graphicSetting = TFE_Settings::getGraphicsSettings();
+ 		replayGraphicsType = graphicSetting->rendererIndex;
++#ifndef TFE_PINEDRA
+ 		graphicSetting->rendererIndex = 1;
+-
++#endif
+ 		// Preserve the original smoothDeltaTime option
+ 		// Disable useSmoothDeltaTime for now.
+ 		// TODO: Add a new version that allows this setting?
+diff --git a/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rflatFloat.cpp b/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rflatFloat.cpp
+index 966c3d74613f4a84421bf70f98171cccb9da9f19..9bc9d3ff6039fd7c41673b7593e6224172a3c399 100644
+--- a/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rflatFloat.cpp
++++ b/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rflatFloat.cpp
+@@ -1,3 +1,6 @@
++#ifdef TFE_GPU_PROBE
++#include "PinedraGpu.h"
++#endif
+ #include <TFE_Jedi/Math/fixedPoint.h>
+ #include <TFE_Jedi/Level/rtexture.h>
+ #include "rsectorFloat.h"
+@@ -79,8 +82,26 @@ namespace RClassic_Float
+ 				
+ 	// This produces functionally identical results to the original but splits apart the U/V and dUdx/dVdx into seperate variables
+ 	// to account for C vs ASM differences.
++#ifdef TFE_PINEDRA
++	// Original 64x64 flats wrap every 64 texels. Keep the 20 fractional
++	// bits and compute the two six-bit coordinates in ARM registers.
++	template<bool lit>
++	static inline void drawFlat64()
++	{
++		u32 u = u32(s_scanlineU0), v = u32(s_scanlineV0);
++		const u32 du = u32(s_scanline_dUdX), dv = u32(s_scanline_dVdX);
++		for (s32 i = s_scanlineWidth - 1; i >= 0; --i, u += du, v += dv)
++		{
++			const u8 color = s_ftexImage[(((u >> 20) & 63) << 6) | ((v >> 20) & 63)];
++			s_scanlineOut[i] = lit ? s_scanlineLight[color] : color;
++		}
++	}
++#endif
+ 	void drawScanline()
+ 	{
++#ifdef TFE_PINEDRA
++		if (s_ftexWidthMask == 63 && s_ftexHeightMask == 63) { return drawFlat64<true>(); }
++#endif
+ 		const fixed44_20 dVdX = s_scanline_dVdX;
+ 		const fixed44_20 dUdX = s_scanline_dUdX;
+ 		fixed44_20 V = s_scanlineV0;
+@@ -96,6 +117,9 @@ namespace RClassic_Float
+ 
+ 	void drawScanline_Fullbright()
+ 	{
++#ifdef TFE_PINEDRA
++		if (s_ftexWidthMask == 63 && s_ftexHeightMask == 63) { return drawFlat64<false>(); }
++#endif
+ 		const fixed44_20 dVdX = s_scanline_dVdX;
+ 		const fixed44_20 dUdX = s_scanline_dUdX;
+ 		fixed44_20 V = s_scanlineV0;
+@@ -159,6 +183,9 @@ namespace RClassic_Float
+ 	
+ 	void flat_drawCeiling(SectorCached* sectorCached, EdgePairFloat* edges, s32 count)
+ 	{
++#ifdef TFE_GPU_PROBE
++		if (PinedraGpu::plane(*sectorCached->sector->ceilTex, sectorCached, edges, count, false)) { return; }
++#endif
+ 		f32 textureOffsetU = s_rcfltState.cameraPos.x - sectorCached->ceilOffset.x;
+ 		f32 textureOffsetV = sectorCached->ceilOffset.z - s_rcfltState.cameraPos.z;
+ 
+@@ -223,6 +250,9 @@ namespace RClassic_Float
+ 		
+ 	void flat_drawFloor(SectorCached* sectorCached, EdgePairFloat* edges, s32 count)
+ 	{
++#ifdef TFE_GPU_PROBE
++		if (PinedraGpu::plane(*sectorCached->sector->floorTex, sectorCached, edges, count, true)) { return; }
++#endif
+ 		f32 textureOffsetU = s_rcfltState.cameraPos.x - sectorCached->floorOffset.x;
+ 		f32 textureOffsetV = sectorCached->floorOffset.z - s_rcfltState.cameraPos.z;
+ 
+@@ -300,6 +330,9 @@ namespace RClassic_Float
+ 		drawScanline_Fullbright_Trans
+ 	};
+ 
++#ifdef TFE_GPU_PROBE
++	static TextureData* s_modelPlane;
++#endif
+ 	static f32 s_poly_offsetX;
+ 	static f32 s_poly_offsetZ;
+ 
+@@ -312,6 +345,9 @@ namespace RClassic_Float
+ 		
+ 	void flat_preparePolygon(f32 heightOffset, f32 offsetX, f32 offsetZ, TextureData* texture)
+ 	{
++#ifdef TFE_GPU_PROBE
++		s_modelPlane = texture;
++#endif
+ 		s_poly_offsetX = s_rcfltState.cameraPos.x - offsetX;
+ 		s_poly_offsetZ = offsetZ - s_rcfltState.cameraPos.z;
+ 
+@@ -356,6 +392,10 @@ namespace RClassic_Float
+ 		s_scanline_dUdX =  floatToFixed20(s_poly_cosYawHOffset*worldTexelScaleAspect);
+ 
+ 		s_scanlineLight = computeLighting(z, 0);
++#ifdef TFE_GPU_PROBE
++		if (PinedraGpu::modelPlane(s_modelPlane, s_scanlineLight, x0, x1, y, trans,
++			s_scanlineU0, s_scanlineV0, s_scanline_dUdX, s_scanline_dVdX)) { return; }
++#endif
+ 		const s32 index = (!s_scanlineLight) + trans*2;
+ 		c_scanlineDrawFunc[index]();
+ 	}
+diff --git a/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/robj3d_float/robj3dFloat_PolyRenderFunc.h b/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/robj3d_float/robj3dFloat_PolyRenderFunc.h
+index 3c55cdafa444f4c89252996355e567f051a02e8b..fd5743fb227b92a4a6d84f2b138a3da2614ae4fe 100644
+--- a/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/robj3d_float/robj3dFloat_PolyRenderFunc.h
++++ b/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/robj3d_float/robj3dFloat_PolyRenderFunc.h
+@@ -343,6 +343,26 @@ void robj3d_drawFlatColorPolygon(vec3_float* projVertices, s32 vertexCount, u8 c
+ 	#if defined(POLY_INTENSITY) && !defined(POLY_UV)
+ 		s_ditherOffset = HALF_20;
+ 	#endif
++#ifdef TFE_GPU_PROBE
++	// This file is instantiated for four combinations of texture and lighting.
++	if (PinedraGpu::model(projVertices, vertexCount, xMin, xMax, yMin, yMax,
++#if defined(POLY_UV)
++		texture, uv,
++#else
++		nullptr, nullptr,
++#endif
++#if defined(POLY_INTENSITY)
++		intensity,
++#else
++		nullptr,
++#endif
++#if defined(POLY_INTENSITY) && defined(POLY_UV)
++		0
++#else
++		color
++#endif
++	)) { return; }
++#endif
+ 	s_columnX = xMin;
+ 
+ 	if (FIND_NEXT_EDGE(minXIndex, xMin) != 0 || FIND_PREV_EDGE(minXIndex) != 0) { return; }
+@@ -409,7 +429,24 @@ void robj3d_drawFlatColorPolygon(vec3_float* projVertices, s32 vertexCount, u8 c
+ 					s_col_dUVdY.z = floatToFixed20(dUVdY.z);
+ 				#endif
+ 
+-				DRAW_COLUMN();
++#ifdef TFE_GPU_PROBE
++				// Float clipped the column to both the portal and wall depth.
++				if (!PinedraGpu::modelColumn(s_columnX, y0_Top, s_columnHeight,
++#ifdef POLY_UV
++					texture, col_Uv0.x, col_Uv0.z, dUVdY.x, dUVdY.z,
++#else
++					nullptr, 0, 0, 0, 0,
++#endif
++#ifdef POLY_INTENSITY
++					true, col_I0, col_dIdY,
++#else
++					false, 0, 0,
++#endif
++					s_polyColorIndex))
++#endif
++				{
++					DRAW_COLUMN();
++				}
+ 			}
+ 		}
+ 
+diff --git a/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/robj3d_float/robj3dFloat_PolygonDraw.cpp b/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/robj3d_float/robj3dFloat_PolygonDraw.cpp
+index e71980161ef2cfa203f76b1d4d275c4fad5c0e68..9af41fdf0db5488c595f75dad50f4a7ab822197a 100644
+--- a/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/robj3d_float/robj3dFloat_PolygonDraw.cpp
++++ b/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/robj3d_float/robj3dFloat_PolygonDraw.cpp
+@@ -1,3 +1,6 @@
++#ifdef TFE_GPU_PROBE
++#include "PinedraGpu.h"
++#endif
+ #include <climits>
+ 
+ #include <TFE_Settings/settings.h>
+diff --git a/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rsectorFloat.cpp b/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rsectorFloat.cpp
+index 6dabfac3d267cee768a7658bfcb274c5dfdd8f47..e26d1778d851baff12e9a7f5a650d620a51521f1 100644
+--- a/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rsectorFloat.cpp
++++ b/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rsectorFloat.cpp
+@@ -1,4 +1,7 @@
+ #include <cstring>
++#if defined(TFE_PINEDRA) && defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
+ 
+ #include <TFE_System/profiler.h>
+ #include <TFE_Asset/modelAsset_jedi.h>
+@@ -253,7 +256,22 @@ namespace TFE_Jedi
+ 			TFE_ZONE_BEGIN(secXform, "Sector Vertex Transform");
+ 				vec2_fixed* vtxWS = s_curSector->verticesWS;
+ 				vec2_float* vtxVS = cachedSector->verticesVS;
+-				for (s32 v = 0; v < s_curSector->vertexCount; v++)
++				s32 v = 0;
++#if defined(TFE_PINEDRA) && defined(__ARM_NEON)
++				// Four interleaved X/Z pairs per batch, preserving scalar operation order.
++				static_assert(sizeof(vec2_fixed) == 2 * sizeof(s32) && sizeof(vec2_float) == 2 * sizeof(f32));
++				for (; v + 4 <= s_curSector->vertexCount; v += 4, vtxWS += 4, vtxVS += 4)
++				{
++					const int32x4x2_t world = vld2q_s32(&vtxWS->x);
++					const float32x4_t x = vcvtq_n_f32_s32(world.val[0], 16);
++					const float32x4_t z = vcvtq_n_f32_s32(world.val[1], 16);
++					float32x4x2_t view;
++					view.val[0] = vaddq_f32(vmlaq_n_f32(vmulq_n_f32(x, s_rcfltState.cosYaw), z, s_rcfltState.sinYaw), vdupq_n_f32(s_rcfltState.cameraTrans.x));
++					view.val[1] = vaddq_f32(vmlaq_n_f32(vmulq_n_f32(x, s_rcfltState.negSinYaw), z, s_rcfltState.cosYaw), vdupq_n_f32(s_rcfltState.cameraTrans.z));
++					vst2q_f32(&vtxVS->x, view);
++				}
++#endif
++				for (; v < s_curSector->vertexCount; v++)
+ 				{
+ 					const f32 x = fixed16ToFloat(vtxWS->x);
+ 					const f32 z = fixed16ToFloat(vtxWS->z);
+@@ -687,6 +705,15 @@ namespace TFE_Jedi
+ 
+ 	void TFE_Sectors_Float::freeCachedData()
+ 	{
++#ifdef TFE_PINEDRA
++		// The level arena outlives an in-game renderer change.
++		for (u32 i = 0; i < m_cachedSectorCount; ++i)
++		{
++			level_free(m_cachedSectors[i].verticesVS);
++			level_free(m_cachedSectors[i].objPosVS);
++			level_free(m_cachedSectors[i].cachedWalls);
++		}
++#endif
+ 		level_free(m_cachedSectors);
+ 		m_cachedSectors = nullptr;
+ 		m_cachedSectorCount = 0;
+diff --git a/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rwallFloat.cpp b/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rwallFloat.cpp
+index 4d3f1bc556d3c21975bec9d1ab9ce699ec48004a..3a2a9efdd356d0127ff0b5111ec2049b4e244f4b 100644
+--- a/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rwallFloat.cpp
++++ b/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rwallFloat.cpp
+@@ -1,3 +1,6 @@
++#ifdef TFE_GPU_PROBE
++#include "PinedraGpu.h"
++#endif
+ #include <cstring>
+ 
+ #include <TFE_System/profiler.h>
+@@ -739,6 +742,21 @@ namespace RClassic_Float
+ 		return signTex;
+ 	}
+ 
++	static void drawSignColumn(TextureData* signTex, ColumnFunction signLit, ColumnFunction signFullbright,
++		RWallSegmentFloat* wallSegment, s32 x, s32 y0, f32 u, f32 z)
++	{
++#ifdef TFE_GPU_PROBE
++		const u8* light = signLit == signFullbright ? nullptr : s_columnLight;
++		if (PinedraGpu::wall(signTex, light, x, y0, s_yPixelCount, u, s_vCoordFixed, s_vCoordStep,
++				wallSegment, z, (signTex->flags & OPACITY_TRANS) != 0)) { return; }
++#endif
++		const s32 heightMask = s_texHeightMask;
++		s_texHeightMask = signTex->height - 1;
++		if (s_columnLight) { signLit(); }
++		else { signFullbright(); }
++		s_texHeightMask = heightMask;
++	}
++
+ 	void wall_drawSolid(RWallSegmentFloat* wallSegment)
+ 	{
+ 		WallCached* cachedWall = wallSegment->srcWall;
+@@ -810,6 +828,14 @@ namespace RClassic_Float
+ 		}
+ 		flat_addEdges(length, wallSegment->wallX0, dYdXbot, y0F, dYdXtop, y0C);
+ 
++#ifdef TFE_GPU_PROBE
++		if (!signTex && PinedraGpu::panel(wallSegment, texture, PinedraGpu::Part::Solid,
++			{y0C, dYdXtop}, {y0F, dYdXbot}, {}, numerator))
++		{
++			srcWall->seen = JTRUE;
++			return;
++		}
++#endif
+ 		const s32 texWidth = texture ? texture->width : 0;
+ 		const JBool flipHorz = ((srcWall->flags1 & WF1_FLIP_HORIZ)!=0) ? JTRUE : JFALSE;
+ 				
+@@ -862,13 +888,19 @@ namespace RClassic_Float
+ 				s_columnOut = &s_display[top * s_width + x];
+ 
+ 				// draw the column
+-				if (s_columnLight)
++#ifdef TFE_GPU_PROBE
++				if (!PinedraGpu::wall(texture, s_columnLight, x, top, s_yPixelCount,
++						flipHorz ? -uCoord : uCoord, s_vCoordFixed, s_vCoordStep, wallSegment, z))
++#endif
+ 				{
+-					drawColumn_Lit();
+-				}
+-				else
+-				{
+-					drawColumn_Fullbright();
++					if (s_columnLight)
++					{
++						drawColumn_Lit();
++					}
++					else
++					{
++						drawColumn_Fullbright();
++					}
+ 				}
+ 
+ 				// Handle the "sign texture" - a wall overlay.
+@@ -886,17 +918,7 @@ namespace RClassic_Float
+ 						texelU = floorFloat(uCoord - signU0);
+ 						s_texImage = &signTex->image[texelU << signTex->logSizeY];
+ 
+-						s32 heightMask = s_texHeightMask;
+-						s_texHeightMask = signTex->height - 1;
+-						if (s_columnLight)
+-						{
+-							signLit();
+-						}
+-						else
+-						{
+-							signFullbright();
+-						}
+-						s_texHeightMask = heightMask;
++						drawSignColumn(signTex, signLit, signFullbright, wallSegment, x, y0, uCoord - signU0, z);
+ 					}
+ 				}
+ 			}
+@@ -962,13 +984,13 @@ namespace RClassic_Float
+ 				s_rcfltState.depth1d[x] = z;
+ 				s_columnLight = computeLighting(z, floor16(srcWall->wallLight));
+ 
+-				if (s_columnLight)
++#ifdef TFE_GPU_PROBE
++				if (!PinedraGpu::wall(texture, s_columnLight, x, yC_pixel, s_yPixelCount,
++						flipHorz ? -uCoord : uCoord, s_vCoordFixed, s_vCoordStep, wallSegment, z, true))
++#endif
+ 				{
+-					drawColumn_Lit_Trans();
+-				}
+-				else
+-				{
+-					drawColumn_Fullbright_Trans();
++					if (s_columnLight) { drawColumn_Lit_Trans(); }
++					else { drawColumn_Fullbright_Trans(); }
+ 				}
+ 			}
+ 
+@@ -1235,6 +1257,14 @@ namespace RClassic_Float
+ 		f32 signU0 = 0, signU1 = 0;
+ 		ColumnFunction signFullbright = nullptr, signLit = nullptr;
+ 		TextureData* signTex = setupSignTexture(cachedWall, &signU0, &signU1, &signFullbright, &signLit);
++#ifdef TFE_GPU_PROBE
++		if (!signTex && PinedraGpu::panel(wallSegment, tex, PinedraGpu::Part::Lower,
++			{cProj0, ceil_dYdX}, {fProj0, floor_dYdX}, {fNextProj0, floorNext_dYdX}, num))
++		{
++			srcWall->seen = JTRUE;
++			return;
++		}
++#endif
+ 
+ 		if (length > 0)
+ 		{
+@@ -1290,13 +1320,19 @@ namespace RClassic_Float
+ 					s_texImage = &tex->image[texelU << tex->logSizeY];
+ 					s_columnOut = &s_display[yTop_pixel * s_width + x];
+ 					s_columnLight = computeLighting(z, floor16(srcWall->wallLight));
+-					if (s_columnLight)
+-					{
+-						drawColumn_Lit();
+-					}
+-					else
++#ifdef TFE_GPU_PROBE
++					if (!PinedraGpu::wall(tex, s_columnLight, x, yTop_pixel, s_yPixelCount,
++						flipHorz ? -uCoord : uCoord, s_vCoordFixed, s_vCoordStep, wallSegment, z))
++#endif
+ 					{
+-						drawColumn_Fullbright();
++						if (s_columnLight)
++						{
++							drawColumn_Lit();
++						}
++						else
++						{
++							drawColumn_Fullbright();
++						}
+ 					}
+ 
+ 					// Handle the "sign texture" - a wall overlay.
+@@ -1314,17 +1350,7 @@ namespace RClassic_Float
+ 							texelU = floorFloat(uCoord - signU0);
+ 							s_texImage = &signTex->image[texelU << signTex->logSizeY];
+ 
+-							s32 heightMask = s_texHeightMask;
+-							s_texHeightMask = signTex->height - 1;
+-							if (s_columnLight)
+-							{
+-								signLit();
+-							}
+-							else
+-							{
+-								signFullbright();
+-							}
+-							s_texHeightMask = heightMask;
++							drawSignColumn(signTex, signLit, signFullbright, wallSegment, x, y0, uCoord - signU0, z);
+ 						}
+ 					}
+ 				}
+@@ -1461,6 +1487,14 @@ namespace RClassic_Float
+ 		f32 signU0 = 0, signU1 = 0;
+ 		ColumnFunction signFullbright = nullptr, signLit = nullptr;
+ 		TextureData* signTex = setupSignTexture(cachedWall, &signU0, &signU1, &signFullbright, &signLit);
++#ifdef TFE_GPU_PROBE
++		if (!signTex && PinedraGpu::panel(wallSegment, texture, PinedraGpu::Part::Upper,
++			{yC0, ceil_dYdX}, {yF0, floor_dYdX}, {next_yC0, next_ceil_dYdX}, num))
++		{
++			srcWall->seen = JTRUE;
++			return;
++		}
++#endif
+ 
+ 		for (s32 i = 0, x = x0; i < lengthInPixels; i++, x++)
+ 		{
+@@ -1508,13 +1542,19 @@ namespace RClassic_Float
+ 
+ 				s_columnOut = &s_display[yC0_pixel * s_width + x];
+ 				s_columnLight = computeLighting(z, floor16(srcWall->wallLight));
+-				if (s_columnLight)
+-				{
+-					drawColumn_Lit();
+-				}
+-				else
++#ifdef TFE_GPU_PROBE
++				if (!PinedraGpu::wall(texture, s_columnLight, x, yC0_pixel, s_yPixelCount,
++						flipHorz ? -uCoord : uCoord, s_vCoordFixed, s_vCoordStep, wallSegment, z))
++#endif
+ 				{
+-					drawColumn_Fullbright();
++					if (s_columnLight)
++					{
++						drawColumn_Lit();
++					}
++					else
++					{
++						drawColumn_Fullbright();
++					}
+ 				}
+ 
+ 				// Handle the "sign texture" - a wall overlay.
+@@ -1532,17 +1572,7 @@ namespace RClassic_Float
+ 						texelU = floorFloat(uCoord - signU0);
+ 						s_texImage = &signTex->image[texelU << signTex->logSizeY];
+ 
+-						s32 heightMask = s_texHeightMask;
+-						s_texHeightMask = signTex->height - 1;
+-						if (s_columnLight)
+-						{
+-							signLit();
+-						}
+-						else
+-						{
+-							signFullbright();
+-						}
+-						s_texHeightMask = heightMask;
++						drawSignColumn(signTex, signLit, signFullbright, wallSegment, x, y0, uCoord - signU0, z);
+ 					}
+ 				}
+ 			}
+@@ -1647,6 +1677,10 @@ namespace RClassic_Float
+ 			s_texHeightMask = topTex->height - 1;
+ 			JBool flipHorz = ((srcWall->flags1 & WF1_FLIP_HORIZ)!=0) ? JTRUE : JFALSE;
+ 
++#ifdef TFE_GPU_PROBE
++			if (!PinedraGpu::panel(wallSegment, topTex, PinedraGpu::Part::Upper,
++				{cProj0, ceil_dYdX}, {}, {next_cProj0, next_ceil_dYdX}, num, true))
++#endif
+ 			for (s32 i = 0, x = x0; i < length; i++, x++)
+ 			{
+ 				s32 yC1_pixel = roundFloat(yC1);
+@@ -1695,13 +1729,19 @@ namespace RClassic_Float
+ 					s_columnOut = &s_display[yC0_pixel * s_width + x];
+ 					s_columnLight = computeLighting(z, floor16(srcWall->wallLight));
+ 
+-					if (s_columnLight)
+-					{
+-						drawColumn_Lit();
+-					}
+-					else
++#ifdef TFE_GPU_PROBE
++					if (!PinedraGpu::wall(topTex, s_columnLight, x, yC0_pixel, s_yPixelCount,
++						flipHorz ? -u : u, s_vCoordFixed, s_vCoordStep, wallSegment, z))
++#endif
+ 					{
+-						drawColumn_Fullbright();
++						if (s_columnLight)
++						{
++							drawColumn_Lit();
++						}
++						else
++						{
++							drawColumn_Fullbright();
++						}
+ 					}
+ 				}
+ 				yC0 += ceil_dYdX;
+@@ -1749,6 +1789,10 @@ namespace RClassic_Float
+ 			ColumnFunction signFullbright = nullptr, signLit = nullptr;
+ 			TextureData* signTex = setupSignTexture(cachedWall, &signU0, &signU1, &signFullbright, &signLit);
+ 
++#ifdef TFE_GPU_PROBE
++			if (signTex || !PinedraGpu::panel(wallSegment, botTex, PinedraGpu::Part::Lower,
++				{}, {fProj0, floor_dYdX}, {next_fProj0, next_floor_dYdX}, num, true))
++#endif
+ 			if (length > 0)
+ 			{
+ 				for (s32 i = 0, x = x0; i < length; i++, x++)
+@@ -1798,13 +1842,19 @@ namespace RClassic_Float
+ 						s_columnOut = &s_display[yF0_pixel * s_width + x];
+ 						s_columnLight = computeLighting(z, floor16(srcWall->wallLight));
+ 
+-						if (s_columnLight)
+-						{
+-							drawColumn_Lit();
+-						}
+-						else
++#ifdef TFE_GPU_PROBE
++						if (!PinedraGpu::wall(botTex, s_columnLight, x, yF0_pixel, s_yPixelCount,
++						flipHorz ? -uCoord : uCoord, s_vCoordFixed, s_vCoordStep, wallSegment, z))
++#endif
+ 						{
+-							drawColumn_Fullbright();
++							if (s_columnLight)
++							{
++								drawColumn_Lit();
++							}
++							else
++							{
++								drawColumn_Fullbright();
++							}
+ 						}
+ 
+ 						// Handle the "sign texture" - a wall overlay.
+@@ -1822,17 +1872,7 @@ namespace RClassic_Float
+ 								texelU = floorFloat(uCoord - signU0);
+ 								s_texImage = &signTex->image[texelU << signTex->logSizeY];
+ 
+-								s32 heightMask = s_texHeightMask;
+-								s_texHeightMask = signTex->height - 1;
+-								if (s_columnLight)
+-								{
+-									signLit();
+-								}
+-								else
+-								{
+-									signFullbright();
+-								}
+-								s_texHeightMask = heightMask;
++								drawSignColumn(signTex, signLit, signFullbright, wallSegment, x, y0, uCoord - signU0, z);
+ 							}
+ 						}
+ 					}
+@@ -1907,6 +1947,10 @@ namespace RClassic_Float
+ 					s_vCoordFixed = floatToFixed20(f32(s_texHeightMask) - (f32(y1)*heightScale) - s_rcfltState.skyPitchOffset - fixed16ToFloat(sector->ceilOffset.z));
+ 				}
+ 
++#ifdef TFE_GPU_PROBE
++				const f32 skyU = fixed16ToFloat(sector->ceilOffset.x) - s_rcfltState.skyYawOffset + s_rcfltState.skyTable[x];
++				if (PinedraGpu::sky(texture, x, y0, s_yPixelCount, skyU, s_vCoordFixed, s_vCoordStep, sector)) { continue; }
++#endif
+ 				s32 texelU = (floorFloat(fixed16ToFloat(sector->ceilOffset.x) - s_rcfltState.skyYawOffset + s_rcfltState.skyTable[x]) ) & texWidthMask;
+ 				s_texImage = &texture->image[texelU << texture->logSizeY];
+ 				s_columnOut = &s_display[y0*s_width + x];
+@@ -1956,6 +2000,10 @@ namespace RClassic_Float
+ 				}
+ 
+ 				s32 widthMask = texture->width - 1;
++#ifdef TFE_GPU_PROBE
++				const f32 skyU = fixed16ToFloat(sector->ceilOffset.x) - s_rcfltState.skyYawOffset + s_rcfltState.skyTable[x];
++				if (PinedraGpu::sky(texture, x, y0, s_yPixelCount, skyU, s_vCoordFixed, s_vCoordStep, sector)) { continue; }
++#endif
+ 				s32 texelU = floorFloat(fixed16ToFloat(sector->ceilOffset.x) - s_rcfltState.skyYawOffset + s_rcfltState.skyTable[x]) & widthMask;
+ 				s_texImage = &texture->image[texelU << texture->logSizeY];
+ 				s_columnOut = &s_display[y0*s_width + x];
+@@ -2011,6 +2059,10 @@ namespace RClassic_Float
+ 					s_vCoordFixed = floatToFixed20(f32(s_texHeightMask) - (f32(y1)*heightScale) - s_rcfltState.skyPitchOffset - fixed16ToFloat(sector->floorOffset.z));
+ 				}
+ 
++#ifdef TFE_GPU_PROBE
++				const f32 skyU = fixed16ToFloat(sector->floorOffset.x) - s_rcfltState.skyYawOffset + s_rcfltState.skyTable[x];
++				if (PinedraGpu::sky(texture, x, y0, s_yPixelCount, skyU, s_vCoordFixed, s_vCoordStep, sector)) { continue; }
++#endif
+ 				s32 texelU = floorFloat(fixed16ToFloat(sector->floorOffset.x) - s_rcfltState.skyYawOffset + s_rcfltState.skyTable[x]) & texWidthMask;
+ 				s_texImage = &texture->image[texelU << texture->logSizeY];
+ 				s_columnOut = &s_display[y0*s_width + x];
+@@ -2060,6 +2112,10 @@ namespace RClassic_Float
+ 				}
+ 
+ 				s32 widthMask = texture->width - 1;
++#ifdef TFE_GPU_PROBE
++				const f32 skyU = fixed16ToFloat(sector->floorOffset.x) - s_rcfltState.skyYawOffset + s_rcfltState.skyTable[x];
++				if (PinedraGpu::sky(texture, x, y0, s_yPixelCount, skyU, s_vCoordFixed, s_vCoordStep, sector)) { continue; }
++#endif
+ 				s32 texelU = floorFloat(fixed16ToFloat(sector->floorOffset.x) - s_rcfltState.skyYawOffset + s_rcfltState.skyTable[x]) & widthMask;
+ 				s_texImage = &texture->image[texelU << texture->logSizeY];
+ 				s_columnOut = &s_display[y0*s_width + x];
+@@ -2140,8 +2196,29 @@ namespace RClassic_Float
+ 		return z;
+ 	}
+ 
++#ifdef TFE_PINEDRA
++	// A wrapped texture up to 4096 texels needs only the low 12.20 bits.
++	// Use unsigned addition for exact wraparound, even with negative steps.
++	template<bool lit>
++	static inline void drawOpaqueColumn()
++	{
++		u32 v = u32(s_vCoordFixed);
++		const u32 step = u32(s_vCoordStep);
++		const u32 mask = s_texHeightMask;
++		const s32 pitch = s_width;
++		for (s32 i = s_yPixelCount - 1; i >= 0; --i, v += step)
++		{
++			const u8 color = s_texImage[(v >> 20) & mask];
++			s_columnOut[i * pitch] = lit ? s_columnLight[color] : color;
++		}
++	}
++#endif
++
+ 	void drawColumn_Fullbright()
+ 	{
++#ifdef TFE_PINEDRA
++		if (u32(s_texHeightMask) <= 4095) { return drawOpaqueColumn<false>(); }
++#endif
+ 		fixed44_20 vCoordFixed = s_vCoordFixed;
+ 		const u8* tex = s_texImage;
+ 		const s32 end = s_yPixelCount - 1;
+@@ -2156,6 +2233,9 @@ namespace RClassic_Float
+ 
+ 	void drawColumn_Lit()
+ 	{
++#ifdef TFE_PINEDRA
++		if (u32(s_texHeightMask) <= 4095) { return drawOpaqueColumn<true>(); }
++#endif
+ 		fixed44_20 vCoordFixed = s_vCoordFixed;
+ 		const u8* tex = s_texImage;
+ 		const s32 end = s_yPixelCount - 1;
+@@ -2304,6 +2384,17 @@ namespace RClassic_Float
+ 			spriteColumnFunc = s_columnFunc[COLFUNC_FULLBRIGHT_TRANS];
+ 		}
+ 
++#ifdef TFE_GPU_PROBE
++		bool visible = false;
++		if (PinedraGpu::sprite(basePtr, cell, spriteColumnFunc == s_columnFunc[COLFUNC_LIT_TRANS] ? s_columnLight : nullptr,
++				x0_pixel, x1_pixel, y0_pixel, y1_pixel, z, uCoord, uCoordStep, vCoordStep, flip != 0, visible))
++		{
++			// The targeting system consumes the same list as the software path.
++			if (visible && s_drawnObjCount < MAX_DRAWN_OBJ_STORE) { s_drawnObj[s_drawnObjCount++] = obj; }
++			return;
++		}
++#endif
++
+ 		// Draw
+ 		const s32 compressed = cell->compressed;
+ 		u8* imageData = (u8*)cell + sizeof(WaxCell);
+diff --git a/TheForceEngine/TFE_Jedi/Renderer/RClassic_GPU/frustum.cpp b/TheForceEngine/TFE_Jedi/Renderer/RClassic_GPU/frustum.cpp
+index f6579884dc4832f6223562433adfa943d22a5848..63d3d15b05e28da344fe5002ff864aa60bb319de 100644
+--- a/TheForceEngine/TFE_Jedi/Renderer/RClassic_GPU/frustum.cpp
++++ b/TheForceEngine/TFE_Jedi/Renderer/RClassic_GPU/frustum.cpp
+@@ -148,12 +148,19 @@ namespace TFE_Jedi
+ 
+ 	bool frustum_clipQuadToPlanes(s32 count, const Vec4f* plane, Vec3f corner0, Vec3f corner1, Polygon* output)
+ 	{
++#ifdef TFE_GPU_3D
++		// Clipping completes before traversal recurses. Reuse scratch space
++		// instead of clearing several KiB on every portal on Cortex-A9.
++		static Polygon poly[2];
++		static f32 vtxDist[FRUSTUM_PLANE_MAX];
++#else
+ 		Polygon poly[2];
++		f32 vtxDist[FRUSTUM_PLANE_MAX];
++#endif
+ 		Polygon* cur = &poly[0];
+ 		Polygon* next = &poly[1];
+ 		frustum_createQuad(corner0, corner1, cur);
+ 
+-		f32 vtxDist[FRUSTUM_PLANE_MAX];
+ 		for (s32 p = 0; p < count; p++, plane++)
+ 		{
+ 			s32 positive = 0, negative = 0;
+@@ -191,6 +198,9 @@ namespace TFE_Jedi
+ 				return false;
+ 			}
+ 
++#ifdef TFE_GPU_3D
++			if (cur->vertexCount >= FRUSTUM_PLANE_MAX) return false;
++#endif
+ 			// Process the edges.
+ 			for (s32 v = 0; v < cur->vertexCount; v++)
+ 			{
+diff --git a/TheForceEngine/TFE_Jedi/Renderer/RClassic_GPU/rclassicGPU.cpp b/TheForceEngine/TFE_Jedi/Renderer/RClassic_GPU/rclassicGPU.cpp
+index 26c16c4e7f2b80626b4f3b9e620f617105cadc67..f2e499054978b5ad7f500c9c2e464fb3819bbc3c 100644
+--- a/TheForceEngine/TFE_Jedi/Renderer/RClassic_GPU/rclassicGPU.cpp
++++ b/TheForceEngine/TFE_Jedi/Renderer/RClassic_GPU/rclassicGPU.cpp
+@@ -1,4 +1,7 @@
+ #include <cstring>
++#ifdef TFE_GPU_3D
++#include "PinedraVideo.h"
++#endif
+ 
+ #include <TFE_System/math.h>
+ #include <TFE_Jedi/Level/level.h>
+@@ -87,6 +90,13 @@ namespace RClassic_GPU
+ 		s_cameraProj = TFE_Math::computeProjMatrixExplicit(2.0f*s_rcfltState.focalLength / f32(s_width),
+ 			2.0f*s_rcfltState.focalLenAspect / f32(s_height), 0.01f, 4096.0f);
+ 
++#ifdef TFE_GPU_3D
++		// Widen the horizontal FOV before portal culling. Keep TFE's 400-line
++		// vertical projection and the original 640-wide UI coordinate system.
++		DisplayInfo output;
++		TFE_RenderBackend::getDisplayInfo(&output);
++		s_cameraProj.m0.x *= PinedraVideo::projectionScale(output.width, output.height);
++#endif
+ 		f32 sinYaw, cosYaw, sinPitch, cosPitch;
+ 		sinCosFlt(-yaw, &sinYaw, &cosYaw);
+ 		sinCosFlt(-pitch, &sinPitch, &cosPitch);
+diff --git a/TheForceEngine/TFE_Jedi/Renderer/RClassic_GPU/rsectorGPU.cpp b/TheForceEngine/TFE_Jedi/Renderer/RClassic_GPU/rsectorGPU.cpp
+index 9ed0908629ad623e1d3d01688d74cf567c0367f8..218c00ce031d97f0699dd65c4cb34ae5dd2b5745 100644
+--- a/TheForceEngine/TFE_Jedi/Renderer/RClassic_GPU/rsectorGPU.cpp
++++ b/TheForceEngine/TFE_Jedi/Renderer/RClassic_GPU/rsectorGPU.cpp
+@@ -1,3 +1,7 @@
++#ifdef TFE_GPU_3D
++#include <memory>
++#include <vector>
++#endif
+ #include <cstring>
+ 
+ #include <TFE_System/profiler.h>
+@@ -79,6 +83,7 @@ namespace TFE_Jedi
+ 		Frustum  frustum;
+ 		RWall*   wall;
+ 	};
++#ifndef TFE_GPU_3D
+ 	struct ShaderInputsGPU
+ 	{
+ 		s32 cameraPosId;
+@@ -116,6 +121,7 @@ namespace TFE_Jedi
+ #endif
+ 
+ 	static IndexBuffer s_indexBuffer;
++#endif
+ 	static GPUCachedSector* s_cachedSectors;
+ 	static bool s_enableDebug = false;
+ 
+@@ -128,6 +134,7 @@ namespace TFE_Jedi
+ 	static Vec2f  s_rangeSrc[2];
+ 	static Segment s_wallSegments[2048];
+ 
++#ifndef TFE_GPU_3D
+ 	static bool s_trueColor = false;
+ 	static bool s_mipmapping = false;
+ 	static bool s_forceTextureUpdate = false;
+@@ -142,6 +149,7 @@ namespace TFE_Jedi
+ 	};
+ 
+ 	static ShaderSettingsSGPU s_shaderSettings = {};
++#endif
+ 	static RSector* s_clipSector;
+ 	static Vec3f s_clipObjPos;
+ 
+@@ -155,6 +163,7 @@ namespace TFE_Jedi
+ 	extern Vec3f s_cameraDirXZ;
+ 	extern Vec3f s_cameraRight;
+ 	extern s32   s_displayCurrentPortalId;
++#ifndef TFE_GPU_3D
+ 	extern ShaderBuffer s_displayListPlanesGPU;
+ 		
+ 	bool loadSpriteShader(s32 defineCount, ShaderDefine* defines)
+@@ -1099,6 +1108,21 @@ namespace TFE_Jedi
+ 		srcSector->dirtyFlags = SDF_NONE;
+ 	}
+ 
++#else
++
++	// Pinedra consumes the desktop traversal as it emits visible segments.
++	// Keep only the data used by the CPU, without allocating shader buffers.
++	s32 s_maxPortals = 4096, s_maxWallSeg = 4096;
++	s32 s_portalsTraversed, s_wallSegGenerated;
++	s32 s_displayCurrentPortalId;
++
++	static void updateCachedSector(RSector* sector, u32&)
++	{
++		auto& cached = s_cachedSectors[sector->index];
++		cached.floorHeight = fixed16ToFloat(sector->floorHeight);
++		cached.ceilingHeight = fixed16ToFloat(sector->ceilingHeight);
++	}
++#endif
+ 	s32 traversal_addPortals(RSector* curSector)
+ 	{
+ 		// Add portals to the list to process for the sector.
+@@ -1122,9 +1146,16 @@ namespace TFE_Jedi
+ 
+ 			// Clip the portal by the current frustum, and return if it is culled.
+ 			// Note that the near plane is ignored since portals can overlap and intersect in vanilla.
++#ifdef TFE_GPU_3D
++			static Polygon clippedPortal;
++#else
+ 			Polygon clippedPortal;
++#endif
+ 			if (frustum_clipQuadToFrustum(p0, p1, &clippedPortal, true/*ignoreNearPlane*/))
+ 			{
++#ifdef TFE_GPU_3D
++				if (s_portalListCount >= s_maxPortals || clippedPortal.vertexCount >= FRUSTUM_PLANE_MAX) break;
++#endif
+ 				Portal* portalOut = &s_portalList[s_portalListCount];
+ 				s_portalListCount++;
+ 
+@@ -1158,6 +1189,7 @@ namespace TFE_Jedi
+ 		SegmentClipped* segment = sbuffer_get();
+ 		while (segment && s_wallSegGenerated < s_maxWallSeg)
+ 		{
++#ifndef TFE_GPU_3D
+ 			// DEBUG
+ 			if (s_enableDebug)
+ 			{
+@@ -1165,6 +1197,7 @@ namespace TFE_Jedi
+ 					segment->seg->portalY0, segment->seg->portalY1, segment->seg->portal);
+ 			}
+ 
++#endif
+ 			sdisplayList_addSegment(curSector, &s_cachedSectors[curSector->index], segment, forceTreatAsSolid);
+ 			s_wallSegGenerated++;
+ 			segment = segment->next;
+@@ -1445,6 +1478,9 @@ namespace TFE_Jedi
+ 			}
+ 
+ 			// Add a new segment.
++#ifdef TFE_GPU_3D
++			if (segCount + 2 > TFE_ARRAYSIZE(s_wallSegments)) break;
++#endif
+ 			Segment* seg = &s_wallSegments[segCount];
+ 			Vec2f v0 = { x0, z0 }, v1 = { x1, z1 }, heights = { y0, y1 }, portalHeights = { portalY0, portalY1 };
+ 			if (!createNewSegment(seg, w, isPortal, v0, v1, heights, portalHeights, wallNormal))
+@@ -1550,7 +1586,11 @@ namespace TFE_Jedi
+ 		}
+ 
+ 		// Clip against the current wall segments and the portal XZ extents.
++#ifdef TFE_GPU_3D
++		static SegmentClipped dstSegs[1024]; // Consumed before visiting the next object.
++#else
+ 		SegmentClipped dstSegs[1024];
++#endif
+ 		const s32 segCount = sbuffer_clipSegmentToBuffer(points[0], points[1], s_rangeCount, s_range, s_rangeSrc, 1024, dstSegs, clipRule);
+ 		if (!segCount) { return; }
+ 
+@@ -1577,6 +1617,7 @@ namespace TFE_Jedi
+ 		
+ 	void addSectorObjects(RSector* curSector, RSector* prevSector, s32 portalId, s32 prevPortalId)
+ 	{
++#ifndef TFE_GPU_3D
+ 		// Decide how to clip objects.
+ 		// Which top and bottom edges are we going to use to clip objects?
+ 		s32 topPortal = portalId;
+@@ -1620,6 +1661,10 @@ namespace TFE_Jedi
+ 			portalInfo = objectPortalPlanes_add(planeCount, outPlanes);
+ 		}
+ 
++#else
++		// The fixed-function pass clips against the current portal directly.
++		const u32 portalInfo = 0;
++#endif
+ 		f32 ambient = (s_flatLighting) ? f32(s_flatAmbient) : fixed16ToFloat(curSector->ambient);
+ 		const Vec2f floorOffset = { fixed16ToFloat(curSector->floorOffset.x), fixed16ToFloat(curSector->floorOffset.z) };
+ 		const Vec2f ceilOffset = { fixed16ToFloat(curSector->ceilOffset.x), fixed16ToFloat(curSector->ceilOffset.z) };
+@@ -1712,6 +1757,9 @@ namespace TFE_Jedi
+ 		Portal* portal = &s_portalList[portalStart];
+ 		for (s32 p = 0; p < portalCount && s_portalsTraversed < s_maxPortals; p++, portal++)
+ 		{
++#ifdef TFE_GPU_3D
++			if (level + 1 >= FRUSTUM_STACK_SIZE) break;
++#endif
+ 			frustum_push(portal->frustum);
+ 			level++;
+ 			s_portalsTraversed++;
+@@ -1719,7 +1767,9 @@ namespace TFE_Jedi
+ 			// Add a portal to the display list.
+ 			Vec3f corner0 = { portal->v0.x, portal->y0, portal->v0.z };
+ 			Vec3f corner1 = { portal->v1.x, portal->y1, portal->v1.z };
++#ifndef TFE_GPU_3D
+ 			if (sdisplayList_addPortal(corner0, corner1, parentPortalId))
++#endif
+ 			{
+ 				portal->wall->drawFrame = s_gpuFrame;
+ 				traverseSector(portal->next, curSector, portal->wall, parentPortalId, level, uploadFlags, portal->v0, portal->v1);
+@@ -1761,15 +1811,18 @@ namespace TFE_Jedi
+ 			s_cameraDirXZ.z = 0.0f;
+ 		}
+ 
++#ifndef TFE_GPU_3D
+ 		sdisplayList_clear();
+ 		sprdisplayList_clear();
+ 		model_drawListClear();
+ 		objectPortalPlanes_clear();
+ 
++#endif
+ 		updateCachedSector(sector, uploadFlags);
+ 		traverseSector(sector, nullptr, nullptr, 0, level, uploadFlags, startView[0], startView[1]);
+ 		frustum_pop();
+ 
++#ifndef TFE_GPU_3D
+ 		// Fixup the transparencies if using bilinear filtering.
+ 		const TFE_Settings_Graphics* graphics = TFE_Settings::getGraphicsSettings();
+ 		if (graphics->colorMode == COLORMODE_TRUE_COLOR && graphics->useBilinear)
+@@ -1782,6 +1835,7 @@ namespace TFE_Jedi
+ 		model_drawListFinish();
+ 		objectPortalPlanes_finish();
+ 
++#endif
+ 		// Set the sector ambient for future lighting.
+ 		if (s_flatLighting)
+ 		{
+@@ -1794,6 +1848,24 @@ namespace TFE_Jedi
+ 		s_scaledAmbient = (s_sectorAmbient >> 1) + (s_sectorAmbient >> 2) + (s_sectorAmbient >> 3);
+ 		s_sectorAmbientFraction = s_sectorAmbient << 11;	// fraction of ambient compared to max.
+ 
++#ifdef TFE_GPU_3D
++		return true;
++	}
++
++	void pinedra_traverseScene(RSector* sector)
++	{
++		// Portal addresses must stay stable across recursive calls. Reserve only the
++		// traversal limit, instead of the desktop display list's 65536 entries.
++		static std::unique_ptr<Portal[]> portals(new Portal[s_maxPortals]);
++		static std::vector<GPUCachedSector> sectors;
++		sectors.resize(s_levelState.sectorCount);
++		s_cachedSectors = sectors.data();
++		s_portalList = portals.get();
++		s_gpuFrame = s_drawFrame;
++		frustum_clearStack();
++		traverseScene(sector);
++	}
++#else
+ 		if (uploadFlags & UPLOAD_SECTORS)
+ 		{
+ 			s_sectorGpuBuffer.update(s_gpuSourceData.sectors, s_gpuSourceData.sectorSize);
+@@ -2238,4 +2310,5 @@ namespace TFE_Jedi
+ 		assert(success);
+ 		return success;
+ 	}
+-}
+\ No newline at end of file
++#endif
++}
 diff --git a/TheForceEngine/TFE_Jedi/Renderer/jediRenderer.cpp b/TheForceEngine/TFE_Jedi/Renderer/jediRenderer.cpp
-index a9c44394fd3016a02cdb9406c2f43ecd7d102cbb..9f2281d28197f8819fa6a201c622c982106fb86d 100644
+index a9c44394fd3016a02cdb9406c2f43ecd7d102cbb..f9af3b8532cc4d7fe746d3da2c169ef47575a294 100644
 --- a/TheForceEngine/TFE_Jedi/Renderer/jediRenderer.cpp
 +++ b/TheForceEngine/TFE_Jedi/Renderer/jediRenderer.cpp
-@@ -169,6 +169,10 @@ namespace TFE_Jedi
+@@ -1,3 +1,6 @@
++#ifdef TFE_PINEDRA_GPU
++#include "PinedraGpu.h"
++#endif
+ #include "jediRenderer.h"
+ #include <TFE_Jedi/Math/fixedPoint.h>
+ #include <TFE_Jedi/Level/robject.h>
+@@ -28,7 +31,9 @@ namespace TFE_Jedi
+ {
+ 	static bool s_init = false;
+ 	static TFE_SubRenderer s_subRenderer = TSR_CLASSIC_FIXED;
++#ifndef TFE_PINEDRA
+ 	static std::vector<TextureListCallback> s_hudTextureCallbacks;
++#endif
+ 	static TFE_Sectors* s_sectorRendererCache[TSR_COUNT] = { nullptr };
+ 	static bool s_trueColor = false;
+ 	static bool s_enableMips = false;
+@@ -53,8 +58,10 @@ namespace TFE_Jedi
+ 	{
+ 		RClassic_Fixed::resetState();
+ 		RClassic_Float::resetState();
++#ifndef TFE_PINEDRA
+ 		RClassic_GPU::resetState();
+ 		s_hudTextureCallbacks.clear();
++#endif
+ 		screen_clear();
+ 
+ 		for (s32 i = 0; i < TSR_COUNT; i++)
+@@ -93,6 +100,7 @@ namespace TFE_Jedi
+ 				}
+ 				return s_sectorRendererCache[renderer];
+ 				break;
++#ifndef TFE_PINEDRA
+ 			case TSR_CLASSIC_GPU:
+ 				if (!s_sectorRendererCache[renderer])
+ 				{
+@@ -100,6 +108,7 @@ namespace TFE_Jedi
+ 				}
+ 				return s_sectorRendererCache[renderer];
+ 				break;
++#endif
+ 		}
+ 		TFE_System::logWrite(LOG_ERROR, "Jedi Renderer", "Invalid Sector Renderer.");
+ 		return nullptr;
+@@ -115,12 +124,13 @@ namespace TFE_Jedi
+ 		CVAR_INT(s_maxWallCount,  "d_maxWallCount",  CVFLAG_DO_NOT_SERIALIZE, "Maximum wall count for a given sector.");
+ 		CVAR_INT(s_maxDepthCount, "d_maxDepthCount", CVFLAG_DO_NOT_SERIALIZE, "Maximum adjoin depth count.");
+ 		CVAR_INT(s_sectorAmbient, "d_sectorAmbient", CVFLAG_DO_NOT_SERIALIZE, "Current Sector Ambient.");
++#ifndef TFE_PINEDRA
+ 		CVAR_BOOL(s_showWireframe, "d_enableWireframe", CVFLAG_DO_NOT_SERIALIZE, "Enable wireframe rendering.");
+ 
+ 		// Remove temporarily until they do something useful again.
+ 		CCMD("rsetSubRenderer", console_setSubRenderer, 1, "Set the sub-renderer - valid values are: Classic_Fixed, Classic_Float, Classic_GPU.");
+ 		CCMD("rgetSubRenderer", console_getSubRenderer, 0, "Get the current sub-renderer.");
+-
++#endif
+ 		// Setup performance counters.
+ 		TFE_COUNTER(s_maxAdjoinDepth, "Maximum Adjoin Depth");
+ 		TFE_COUNTER(s_maxAdjoinIndex, "Maximum Adjoin Count");
+@@ -136,11 +146,16 @@ namespace TFE_Jedi
+ 	void renderer_destroy()
+ 	{
+ 		renderer_resetState();
++#ifndef TFE_PINEDRA
+ 		screenGPU_destroy();
++#endif
+ 	}
+ 
+ 	void renderer_reset()
+ 	{
++#ifdef TFE_PINEDRA_GPU
++		PinedraGpu::reset();
++#endif
+ 		// Reset all allocated renderers.
+ 		for (s32 i = 0; i < TSR_COUNT; i++)
+ 		{
+@@ -169,15 +184,20 @@ namespace TFE_Jedi
  
  	void renderer_setType(RendererType type)
  	{
@@ -125,16 +3141,269 @@ index a9c44394fd3016a02cdb9406c2f43ecd7d102cbb..9f2281d28197f8819fa6a201c622c982
  		s_rendererType = type;
  		render_setResolution();
  	}
-@@ -360,6 +364,9 @@ namespace TFE_Jedi
  
- 	JBool setSubRenderer(TFE_SubRenderer subRenderer/* = TSR_CLASSIC_FIXED*/)
++#ifndef TFE_PINEDRA
+ 	RendererType renderer_getType()
  	{
-+#ifdef TFE_PINEDRA
-+		subRenderer = TSR_CLASSIC_FIXED;
+ 		return s_rendererType;
+ 	}
+-
 +#endif
- 		if (subRenderer == TSR_HIGH_RESOLUTION)
+ 	void setupInitCameraAndLights()
+ 	{
+ 		u32 dispWidth, dispHeight;
+@@ -187,7 +207,9 @@ namespace TFE_Jedi
+ 
+ 		RClassic_Fixed::setupInitCameraAndLights();
+ 		RClassic_Float::setupInitCameraAndLights(dispWidth, dispHeight);
++#ifndef TFE_PINEDRA
+ 		RClassic_GPU::setupInitCameraAndLights(dispWidth, dispHeight);
++#endif
+ 	}
+ 
+ 	void blitTextureToScreen(TextureData* texture, s32 x0, s32 y0)
+@@ -200,6 +222,7 @@ namespace TFE_Jedi
+ 		RClassic_Fixed::clear3DView(framebuffer);
+ 	}
+ 		
++#ifndef TFE_PINEDRA
+ 	void renderer_addHudTextureCallback(TextureListCallback hudTextureCallback)
+ 	{
+ 		s_hudTextureCallbacks.push_back(hudTextureCallback);
+@@ -347,12 +370,45 @@ namespace TFE_Jedi
+ 		}
+ 		return JTRUE;
+ 	}
++#else
++	void render_clearCachedTextures()
++	{
++#ifdef TFE_PINEDRA_GPU
++		PinedraGpu::reset();
++#endif
++	}
++
++	bool renderer_usesFloat() { return s_subRenderer == TSR_CLASSIC_FLOAT; }
++
++	JBool render_setResolution(bool)
++	{
++		const auto* graphics = TFE_Settings::getGraphicsSettings();
++		const auto next = graphics->classicFloat() ? TSR_CLASSIC_FLOAT : TSR_CLASSIC_FIXED;
++		const Vec2i size = graphics->gameResolution;
++		vfb_setMode(VFB_TEXTURE);
++		const JBool changed = vfb_setResolution(size.x, size.z);
++		// Mission setup can resize the framebuffer before selecting the renderer.
++		if (!changed && s_sectorRenderer && s_subRenderer == next) { return JFALSE; }
++		if (s_sectorRenderer && s_subRenderer != next) { s_sectorRenderer->subrendererChanged(); }
++		s_subRenderer = next;
++		s_sectorRenderer = renderer_getSectorRenderer(next);
++		if (next == TSR_CLASSIC_FLOAT) { RClassic_Float::changeResolution(size.x, size.z); }
++		else { RClassic_Fixed::changeResolution(size.x, size.z); }
++		const char* name = graphics->classicFloat() ? "Classic Float" : "Classic Fixed";
++#ifdef TFE_PINEDRA_GPU
++		if (graphics->pinedraGpu) { name = graphics->gpuName(); }
++#endif
++		TFE_System::logWrite(LOG_MSG, "Pinedra", "%s %dx%d", name, size.x, size.z);
++		return JTRUE;
++	}
+ 
++#endif
+ 	void renderer_setVisionEffect(s32 effect)
+ 	{
+ 		if (s_subRenderer == TSR_CLASSIC_FIXED) { RClassic_Fixed::setVisionEffect(effect); }
+ 	}
+ 
++#ifndef TFE_PINEDRA
+ 	TFE_SubRenderer getSubRenderer()
+ 	{
+ 		return s_subRenderer;
+@@ -411,7 +467,13 @@ namespace TFE_Jedi
+ 		}
+ 		return JTRUE;
+ 	}
++#else
++	JBool setSubRenderer(TFE_SubRenderer)
++	{
++		return render_setResolution();
++	}
+ 
++#endif
+ 	void renderer_setWorldAmbient(s32 value)
+ 	{
+ 		s_worldAmbient = MAX_LIGHT_LEVEL - value;
+@@ -467,7 +529,9 @@ namespace TFE_Jedi
+ 		// TODO: Find a cleaner alternative.
+ 		RClassic_Fixed::computeCameraTransform(sector, clampedPitch, yaw, camX, camY, camZ);
+ 		RClassic_Float::computeCameraTransform(sector, f32(clampedPitch), f32(yaw), fixed16ToFloat(camX), fixed16ToFloat(camY), fixed16ToFloat(camZ));
++#if !defined(TFE_PINEDRA) || defined(TFE_GPU_3D)
+ 		RClassic_GPU::computeCameraTransform(sector, f32(pitch), f32(yaw), fixed16ToFloat(camX), fixed16ToFloat(camY), fixed16ToFloat(camZ));
++#endif
+ 	}
+ 		
+ 	void beginRender()
+@@ -500,6 +564,9 @@ namespace TFE_Jedi
+ 
+ 	void drawWorld(u8* display, RSector* sector, const u8* colormap, const u8* lightSourceRamp)
+ 	{
++#ifdef TFE_PINEDRA_GPU
++		PinedraGpu::begin(display, s_width, s_height);
++#endif
+ 		// Clear the top pixel row.
+ 		if (s_subRenderer != TSR_CLASSIC_GPU)
  		{
- 			subRenderer = s_rendererType == RENDERER_HARDWARE ? TSR_CLASSIC_GPU : TSR_CLASSIC_FLOAT;
+@@ -516,14 +583,21 @@ namespace TFE_Jedi
+ 		{
+ 			RClassic_Float::computeSkyOffsets();
+ 		}
++#ifndef TFE_PINEDRA
+ 		else if (s_subRenderer == TSR_CLASSIC_GPU)
+ 		{
+ 			RClassic_GPU::computeSkyOffsets();
+ 		}
+-
++#endif
+ 		s_display = display;
+ 		s_colorMap = colormap;
+ 		s_lightSourceRamp = lightSourceRamp;
++#ifdef TFE_GPU_3D
++		// The desktop traversal owns visibility. Skip the software column,
++		// depth and adjoin buffers when drawing a 3D frame.
++		s_drawnObjCount = 0;
++		if (PinedraGpu::drawWorld3D(sector)) return;
++#endif
+ 		if (s_subRenderer != TSR_CLASSIC_GPU)
+ 		{
+ 			clear1dDepth();
+diff --git a/TheForceEngine/TFE_Jedi/Renderer/jediRenderer.h b/TheForceEngine/TFE_Jedi/Renderer/jediRenderer.h
+index 2a1bbaf301bfb1c928fac110b638d009e7a6b772..0147601f089f76777bdff1486bfb42e9e9b5113b 100644
+--- a/TheForceEngine/TFE_Jedi/Renderer/jediRenderer.h
++++ b/TheForceEngine/TFE_Jedi/Renderer/jediRenderer.h
+@@ -56,9 +56,15 @@ namespace TFE_Jedi
+ 	// Set the current sub-renderer.
+ 	// Note that changing the sub-renderer at runtime may result in re-initialization of rendering data, causing a hitch.
+ 	JBool setSubRenderer(TFE_SubRenderer subRenderer = TSR_CLASSIC_FIXED);
++#ifndef TFE_PINEDRA
+ 	TFE_SubRenderer getSubRenderer();
+ 	RendererType renderer_getType();
++#else
++	bool renderer_usesFloat();
++	inline TFE_SubRenderer getSubRenderer() { return renderer_usesFloat() ? TSR_CLASSIC_FLOAT : TSR_CLASSIC_FIXED; }
++	constexpr RendererType renderer_getType() { return RENDERER_SOFTWARE; }
+ 
++#endif
+ 	// Camera parameters: yaw, pitch, position (x, y, z)
+ 	//                    sectorId containing the camera.
+ 	//                    ambient base or offset (default = MAX_LIGHT_LEVEL).
+@@ -89,8 +95,11 @@ namespace TFE_Jedi
+ 
+ 	// TFE
+ 	// Add a hud texture callback, these will be called when setting up the GPU renderer
++#ifndef TFE_PINEDRA
+ 	void renderer_addHudTextureCallback(TextureListCallback hudTextureCallback);
+-
++#else
++	inline void renderer_addHudTextureCallback(TextureListCallback) {}
++#endif
+ 	extern s32 s_drawnObjCount;
+ 	extern bool s_showWireframe;
+ 	extern SecObject* s_drawnObj[];
+diff --git a/TheForceEngine/TFE_Jedi/Renderer/rsectorRender.h b/TheForceEngine/TFE_Jedi/Renderer/rsectorRender.h
+index 61c985aad0e22c1762cd01e745e877ede8df9696..f0def276ffe94c36d2f37ce105ed2a14f128d00e 100644
+--- a/TheForceEngine/TFE_Jedi/Renderer/rsectorRender.h
++++ b/TheForceEngine/TFE_Jedi/Renderer/rsectorRender.h
+@@ -53,6 +53,7 @@ namespace TFE_Jedi
+ 	class TFE_Sectors
+ 	{
+ 	public:
++		virtual ~TFE_Sectors() = default;
+ 		void computeAdjoinWindowBounds(EdgePairFixed* adjoinEdges);
+ 
+ 		// Sub-Renderer specific
+diff --git a/TheForceEngine/TFE_Jedi/Renderer/screenDraw.cpp b/TheForceEngine/TFE_Jedi/Renderer/screenDraw.cpp
+index 59d7f464aedd66bc11e1de67970fafe41d500cab..95053b00db51a98f899aaf7c9339ac66806c04c3 100644
+--- a/TheForceEngine/TFE_Jedi/Renderer/screenDraw.cpp
++++ b/TheForceEngine/TFE_Jedi/Renderer/screenDraw.cpp
+@@ -30,7 +30,11 @@ namespace TFE_Jedi
+ 
+ 	void screen_enableGPU(bool enable)
+ 	{
++#ifndef TFE_PINEDRA
+ 		s_gpuEnabled = enable;
++#else
++		s_gpuEnabled = false;
++#endif
+ 	}
+ 
+ 	void screenDraw_beginLines(u32 width, u32 height)
+@@ -847,8 +851,13 @@ namespace TFE_Jedi
+ 		s32 y1 = y0 + floor16(mul16(intToFixed16(texture->height), yScale));
+ 		fixed16_16 u0 = 0, v1 = 0;
+ 		fixed16_16 v0 = intToFixed16(texture->height) - 1;
++		// x1/y1 are exclusive here. The loops below include the last row
++		// and column, so convert only after calculating the sampling steps.
++		if (x1 <= x0 || y1 <= y0) { return; }
+ 		fixed16_16 uStep = div16(intToFixed16(texture->width), intToFixed16(x1 - x0));
+ 		fixed16_16 vStep = -div16(intToFixed16(texture->height), intToFixed16(y1 - y0));
++		--x1;
++		--y1;
+ 
+ 		if (!texture->columnOriented)
+ 		{
+diff --git a/TheForceEngine/TFE_Jedi/Task/task.cpp b/TheForceEngine/TFE_Jedi/Task/task.cpp
+index f7df4d3e8614215dd9cbb7189628e705ac1584d7..059453118ca9386c48bda69dd490be1bcd187bed 100644
+--- a/TheForceEngine/TFE_Jedi/Task/task.cpp
++++ b/TheForceEngine/TFE_Jedi/Task/task.cpp
+@@ -1,4 +1,7 @@
+ #include <cstring>
++#ifdef TFE_PINEDRA
++#include <time.h>
++#endif
+ 
+ #include "task.h"
+ #include <TFE_Memory/chunkedArray.h>
+@@ -528,6 +531,22 @@ namespace TFE_Jedi
+ 		s_minIntervalInSec = minIntervalInSec;
+ 	}
+ 
++#ifdef TFE_PINEDRA
++	// Without vsync a second GPU submission can start before task_run
++	// can produce another frame. Yield only the rest of the current tick.
++	void task_waitForTick()
++	{
++		if (!s_taskCount || !s_enableTimeLimiter || s_minIntervalInSec <= 0.0 || TFE_Input::isReplaySystemLive()) return;
++		const f64 now = TFE_System::convertFromTicksToSeconds(TFE_System::getCurrentTimeInTicks());
++		const f64 remaining = s_minIntervalInSec - (now - s_prevTime);
++		if (remaining > 0.0 && remaining <= s_minIntervalInSec)
++		{
++			const timespec delay = { 0, long(remaining * 1.0e9) + 1 };
++			nanosleep(&delay, nullptr);
++		}
++	}
++#endif
++
+ 	JBool task_canRun()
+ 	{
+ 		bool timeLimiter = s_enableTimeLimiter;
+@@ -714,4 +733,4 @@ namespace TFE_Jedi
+ 		}
+ 		return startCallLevel != startContext->callLevel;
+ 	}
+-}
+\ No newline at end of file
++}
+diff --git a/TheForceEngine/TFE_Jedi/Task/task.h b/TheForceEngine/TFE_Jedi/Task/task.h
+index d453375d6fe30d644ff0b657b99658e00be09750..00007246e865cdab1291c9f838b68ca0e3ef889d 100644
+--- a/TheForceEngine/TFE_Jedi/Task/task.h
++++ b/TheForceEngine/TFE_Jedi/Task/task.h
+@@ -70,6 +70,9 @@ namespace TFE_Jedi
+ 	// thread and then blit the results in the main thread.
+ 	// Returns false if tasks cannot be run due to the time interval.
+ 	JBool task_run();
++#ifdef TFE_PINEDRA
++	void task_waitForTick();
++#endif
+ 	JBool task_canRun();
+ 	void task_setDefaults();
+ 	void task_setMinStepInterval(f64 minIntervalInSec);
 diff --git a/TheForceEngine/TFE_Memory/memoryRegion.cpp b/TheForceEngine/TFE_Memory/memoryRegion.cpp
 index 595650018cfce6424c493b2167abbfcbdfa454da..b5cc9e7ec243d02b6a59c3171ea0a1a3ac374c93 100644
 --- a/TheForceEngine/TFE_Memory/memoryRegion.cpp
@@ -153,8 +3422,406 @@ index 595650018cfce6424c493b2167abbfcbdfa454da..b5cc9e7ec243d02b6a59c3171ea0a1a3
  
  		MemoryBlock* block = region->memBlocks[blockIndex];
  		block->sizeFree = u32(region->blockSize);
+diff --git a/TheForceEngine/TFE_RenderShared/packIndexedCell.h b/TheForceEngine/TFE_RenderShared/packIndexedCell.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..528c46ac297dc66363356ff89aae8519d827e26b
+--- /dev/null
++++ b/TheForceEngine/TFE_RenderShared/packIndexedCell.h
+@@ -0,0 +1,31 @@
++#pragma once
++#include <TFE_Asset/spriteAsset_Jedi.h>
++#include <TFE_Jedi/Renderer/rcommon.h>
++#include <cstring>
++
++namespace TFE_Jedi
++{
++	// Indexed path shared by the desktop atlas and standalone GL textures.
++	// WAX compressed offsets are cell-relative. Raw offsets start after the header.
++	inline void packIndexedCell(const void* basePtr, const WaxCell* cell, u8* output, s32 stride)
++	{
++		const auto* bytes = reinterpret_cast<const u8*>(cell);
++		const auto* offsets = static_cast<const u8*>(basePtr) + cell->columnOffset;
++		u8 columnWorkBuffer[WAX_DECOMPRESS_SIZE];
++		for (s32 x = 0; x < cell->sizeX; ++x)
++		{
++			u32 offset;
++			std::memcpy(&offset, offsets + x*sizeof(u32), sizeof(offset));
++			const u8* column = bytes + sizeof(WaxCell) + offset;
++			if (cell->compressed)
++			{
++				sprite_decompressColumn(bytes + offset, columnWorkBuffer, cell->sizeY);
++				column = columnWorkBuffer;
++			}
++			for (s32 y = 0; y < cell->sizeY; ++y)
++			{
++				output[y*stride + x] = column[y];
++			}
++		}
++	}
++}
+diff --git a/TheForceEngine/TFE_RenderShared/texturePacker.cpp b/TheForceEngine/TFE_RenderShared/texturePacker.cpp
+index 492ec4b37033f4a52810e369ec7f69c52cac7615..8fc58845e908fe27587cae0b12ed2207e2be7ca3 100644
+--- a/TheForceEngine/TFE_RenderShared/texturePacker.cpp
++++ b/TheForceEngine/TFE_RenderShared/texturePacker.cpp
+@@ -18,6 +18,7 @@
+ #include <TFE_RenderBackend/shader.h>
+ #include <TFE_RenderBackend/shaderBuffer.h>
+ #include <TFE_RenderShared/texturePacker.h>
++#include "packIndexedCell.h"
+ 
+ #include <TFE_Settings/settings.h>
+ 
+@@ -939,21 +940,7 @@ namespace TFE_Jedi
+ 		else
+ 		{
+ 			u8* output = getWritePointer(s_currentPage, node->rect.x, node->rect.y, 0);
+-			for (s32 x = 0; x < w; x++)
+-			{
+-				u8* column = (u8*)image + columnOffset[x];
+-				if (compressed)
+-				{
+-					const u8* colPtr = (u8*)cell + columnOffset[x];
+-					sprite_decompressColumn(colPtr, columnWorkBuffer, h);
+-					column = columnWorkBuffer;
+-				}
+-
+-				for (s32 y = 0; y < h; y++)
+-				{
+-					output[y*s_texturePacker->width + x] = column[y];
+-				}
+-			}
++			packIndexedCell(basePtr, cell, output, s_texturePacker->width);
+ 		}
+ 		s_usedTexels += w * h;
+ 
+diff --git a/TheForceEngine/TFE_Settings/settings.cpp b/TheForceEngine/TFE_Settings/settings.cpp
+index a0b5a27380428296aa75e6b28e855582feeb122b..a46f306f79a40c6621bf2b26c307d16712f16e19 100644
+--- a/TheForceEngine/TFE_Settings/settings.cpp
++++ b/TheForceEngine/TFE_Settings/settings.cpp
+@@ -322,7 +322,9 @@ namespace TFE_Settings
+ 		{
+ 			writeWindowSettings(settings);
+ 			writeGraphicsSettings(settings);
++#ifndef TFE_PINEDRA
+ 			writeEnhancementsSettings(settings);
++#endif
+ 			writeHudSettings(settings);
+ 			writeSoundSettings(settings);
+ 			writeSystemSettings(settings);
+@@ -429,6 +431,7 @@ namespace TFE_Settings
+ 	void writeGraphicsSettings(FileStream& settings)
+ 	{
+ 		writeHeader(settings, c_sectionNames[SECTION_GRAPHICS]);
++#ifndef TFE_PINEDRA
+ 		writeKeyValue_Int(settings, "gameWidth", s_graphicsSettings.gameResolution.x);
+ 		writeKeyValue_Int(settings, "gameHeight", s_graphicsSettings.gameResolution.z);
+ 		writeKeyValue_Int(settings, "fov", s_graphicsSettings.fov);
+@@ -457,6 +460,30 @@ namespace TFE_Settings
+ 		writeKeyValue_Float(settings, "saturation", s_graphicsSettings.saturation);
+ 		writeKeyValue_Float(settings, "gamma", s_graphicsSettings.gamma);
+ 
++		writeKeyValue_Int(settings, "renderer", s_graphicsSettings.rendererIndex);
++		writeKeyValue_Int(settings, "colorMode", s_graphicsSettings.colorMode);
++		writeKeyValue_Int(settings, "skyMode", s_graphicsSettings.skyMode);
++		writeKeyValue_Bool(settings, "forceGouraud", s_graphicsSettings.forceGouraudShading);
++#else
++		writeKeyValue_Bool(settings, "vsync", s_graphicsSettings.vsync);
++		writeKeyValue_Bool(settings, "classicFloat", s_graphicsSettings.classicFloat());
++#ifdef TFE_PINEDRA_GPU
++		writeKeyValue_Bool(settings, "pinedraGpu", s_graphicsSettings.pinedraGpu);
++#ifdef TFE_GPU_3D
++		writeKeyValue_Int(settings, "hdmiMode", s_graphicsSettings.hdmiMode);
++		writeKeyValue_Int(settings, "hudPixelScale", s_graphicsSettings.hudPixelScale);
++		writeKeyValue_Bool(settings, "msaa", s_graphicsSettings.msaa);
++		writeKeyValue_Bool(settings, "useBilinear", s_graphicsSettings.useBilinear);
++		writeKeyValue_Bool(settings, "useMipmapping", s_graphicsSettings.useMipmapping);
++#endif
++#endif
++		writeKeyValue_Bool(settings, "show_fps", s_graphicsSettings.showFps);
++		writeKeyValue_Bool(settings, "extendAjoinLimits", s_graphicsSettings.extendAjoinLimits);
++		writeKeyValue_Bool(settings, "3doNormalFix", s_graphicsSettings.fix3doNormalOverflow);
++		writeKeyValue_Bool(settings, "ignore3doLimits", s_graphicsSettings.ignore3doLimits);
++		writeKeyValue_Bool(settings, "useSmoothDeltaTime", s_graphicsSettings.useSmoothDeltaTime);
++#endif
++#if !defined(TFE_PINEDRA) || defined(TFE_GPU_3D)
+ 		writeKeyValue_Bool(settings, "reticleEnable", s_graphicsSettings.reticleEnable);
+ 		writeKeyValue_Int(settings, "reticleIndex", s_graphicsSettings.reticleIndex);
+ 		writeKeyValue_Float(settings, "reticleRed", s_graphicsSettings.reticleRed);
+@@ -468,11 +495,7 @@ namespace TFE_Settings
+ 		writeKeyValue_Bool(settings, "bloomEnabled", s_graphicsSettings.bloomEnabled);
+ 		writeKeyValue_Float(settings, "bloomStrength", s_graphicsSettings.bloomStrength);
+ 		writeKeyValue_Float(settings, "bloomSpread", s_graphicsSettings.bloomSpread);
+-
+-		writeKeyValue_Int(settings, "renderer", s_graphicsSettings.rendererIndex);
+-		writeKeyValue_Int(settings, "colorMode", s_graphicsSettings.colorMode);
+-		writeKeyValue_Int(settings, "skyMode", s_graphicsSettings.skyMode);
+-		writeKeyValue_Bool(settings, "forceGouraud", s_graphicsSettings.forceGouraudShading);
++#endif
+ 	}
+ 
+ 	void writeEnhancementsSettings(FileStream& settings)
+@@ -515,8 +538,10 @@ namespace TFE_Settings
+ 		writeHeader(settings, c_sectionNames[SECTION_SYSTEM]);
+ 		writeKeyValue_Bool(settings, "gameExitsToMenu", s_systemSettings.gameQuitExitsToMenu);
+ 		writeKeyValue_Bool(settings, "returnToModLoader", s_systemSettings.returnToModLoader);
++#ifndef TFE_PINEDRA
+ 		writeKeyValue_Float(settings, "gifRecordingFramerate", s_systemSettings.gifRecordingFramerate);
+ 		writeKeyValue_Bool(settings, "showGifPathConfirmation", s_systemSettings.showGifPathConfirmation);
++#endif
+ 	}
+ 
+ 	void writeA11ySettings(FileStream& settings)
+@@ -660,6 +685,10 @@ namespace TFE_Settings
+ 
+ 		size_t bufferPos = 0;
+ 		SectionID curSection = SECTION_INVALID;
++#ifdef TFE_PINEDRA_GPU
++		// Older profiles only have classicFloat. Respect their selection.
++		bool gpuRequested = false;
++#endif
+ 
+ 		while (bufferPos < len)
+ 		{
+@@ -686,10 +715,19 @@ namespace TFE_Settings
+ 					parseWindowSettings(tokens[0].c_str(), tokens[1].c_str());
+ 					break;
+ 				case SECTION_GRAPHICS:
++#ifdef TFE_PINEDRA_GPU
++					if (strcasecmp(tokens[0].c_str(), "pinedraGpu") == 0)
++					{
++						gpuRequested = parseBool(tokens[1].c_str());
++						break;
++					}
++#endif
+ 					parseGraphicsSettings(tokens[0].c_str(), tokens[1].c_str());
+ 					break;
+ 				case SECTION_ENHANCEMENTS:
++#ifndef TFE_PINEDRA
+ 					parseEnhancementsSettings(tokens[0].c_str(), tokens[1].c_str());
++#endif
+ 					break;
+ 				case SECTION_HUD:
+ 					parseHudSettings(tokens[0].c_str(), tokens[1].c_str());
+@@ -720,6 +758,9 @@ namespace TFE_Settings
+ 				};
+ 			}
+ 		}
++#ifdef TFE_PINEDRA_GPU
++		if (gpuRequested && s_graphicsSettings.classicFloat()) { s_graphicsSettings.pinedraGpu = true; }
++#endif
+ 	}
+ 
+ 	void parseWindowSettings(const char* key, const char* value)
+@@ -756,6 +797,7 @@ namespace TFE_Settings
+ 
+ 	void parseGraphicsSettings(const char* key, const char* value)
+ 	{
++#ifndef TFE_PINEDRA
+ 		if (strcasecmp("gameWidth", key) == 0)
+ 		{
+ 			s_graphicsSettings.gameResolution.x = parseInt(value);
+@@ -788,7 +830,15 @@ namespace TFE_Settings
+ 		{
+ 			s_graphicsSettings.perspectiveCorrectTexturing = parseBool(value);
+ 		}
+-		else if (strcasecmp("extendAjoinLimits", key) == 0)
++		else
++#else
++		if (strcasecmp("classicFloat", key) == 0)
++		{
++			s_graphicsSettings.setClassicFloat(parseBool(value));
++		}
++		else
++#endif
++		if (strcasecmp("extendAjoinLimits", key) == 0)
+ 		{
+ 			s_graphicsSettings.extendAjoinLimits = parseBool(value);
+ 		}
+@@ -808,10 +858,13 @@ namespace TFE_Settings
+ 		{
+ 			s_graphicsSettings.ignore3doLimits = parseBool(value);
+ 		}
++#ifndef TFE_PINEDRA
+ 		else if (strcasecmp("ditheredBilinear", key) == 0)
+ 		{
+ 			s_graphicsSettings.ditheredBilinear = parseBool(value);
+ 		}
++#endif
++#if !defined(TFE_PINEDRA) || defined(TFE_GPU_3D)
+ 		else if (strcasecmp("useBilinear", key) == 0)
+ 		{
+ 			s_graphicsSettings.useBilinear = parseBool(value);
+@@ -820,10 +873,12 @@ namespace TFE_Settings
+ 		{
+ 			s_graphicsSettings.useMipmapping = parseBool(value);
+ 		}
++#endif
+ 		else if (strcasecmp("useSmoothDeltaTime", key) == 0)
+ 		{
+ 			s_graphicsSettings.useSmoothDeltaTime = parseBool(value);
+ 		}
++#ifndef TFE_PINEDRA
+ 		else if (strcasecmp("suppressGPUWarnings", key) == 0)
+ 		{
+ 			s_graphicsSettings.suppressGPUWarnings = parseBool(value);
+@@ -856,6 +911,22 @@ namespace TFE_Settings
+ 		{
+ 			s_graphicsSettings.gamma = parseFloat(value);
+ 		}
++#endif
++#ifdef TFE_GPU_3D
++		else if (strcasecmp("hdmiMode", key) == 0)
++		{
++			s_graphicsSettings.hdmiMode = parseInt(value);
++		}
++		else if (strcasecmp("hudPixelScale", key) == 0)
++		{
++			s_graphicsSettings.hudPixelScale = parseInt(value);
++		}
++		else if (strcasecmp("msaa", key) == 0)
++		{
++			s_graphicsSettings.msaa = parseBool(value);
++		}
++#endif
++#if !defined(TFE_PINEDRA) || defined(TFE_GPU_3D)
+ 		else if (strcasecmp("reticleEnable", key) == 0)
+ 		{
+ 			s_graphicsSettings.reticleEnable = parseBool(value);
+@@ -896,6 +967,8 @@ namespace TFE_Settings
+ 		{
+ 			s_graphicsSettings.bloomSpread = parseFloat(value);
+ 		}
++#endif
++#ifndef TFE_PINEDRA
+ 		else if (strcasecmp("renderer", key) == 0)
+ 		{
+ 			s_graphicsSettings.rendererIndex = parseInt(value);
+@@ -912,6 +985,7 @@ namespace TFE_Settings
+ 		{
+ 			s_graphicsSettings.forceGouraudShading = parseBool(value);
+ 		}	
++#endif
+ 	}
+ 
+ 	void parseEnhancementsSettings(const char* key, const char* value)
+@@ -1030,6 +1104,7 @@ namespace TFE_Settings
+ 		{
+ 			s_systemSettings.returnToModLoader = parseBool(value);
+ 		}
++#ifndef TFE_PINEDRA
+ 		else if (strcasecmp("gifRecordingFramerate", key) == 0)
+ 		{
+ 			s_systemSettings.gifRecordingFramerate = parseFloat(value);
+@@ -1038,6 +1113,7 @@ namespace TFE_Settings
+ 		{
+ 			s_systemSettings.showGifPathConfirmation = parseBool(value);
+ 		}
++#endif
+ 	}
+ 	
+ 	void parseA11ySettings(const char* key, const char* value)
+diff --git a/TheForceEngine/TFE_Settings/settings.h b/TheForceEngine/TFE_Settings/settings.h
+index 2bcd7b09eb56da8436e4e97186e0f661530e1e4f..5e530c69a1fe735dc6ad248b0cee02d7a067d66d 100644
+--- a/TheForceEngine/TFE_Settings/settings.h
++++ b/TheForceEngine/TFE_Settings/settings.h
+@@ -59,7 +59,32 @@ struct TFE_Settings_Window
+ 
+ struct TFE_Settings_Graphics
+ {
++#ifdef TFE_PINEDRA_GPU
++	Vec2i gameResolution = { 640, 400 };
++#else
+ 	Vec2i gameResolution = { 320, 200 };
++#endif
++#ifdef TFE_PINEDRA
++	bool classicFloat() const { return gameResolution.x == 640; }
++#ifdef TFE_PINEDRA_GPU
++	bool pinedraGpu = true;
++#ifdef TFE_GPU_3D
++	s32 hdmiMode = 2; // 800 x 600
++	s32 hudPixelScale = 2;
++	bool msaa = true;
++	static constexpr const char* gpuName() { return "Pinedra 3D"; }
++#else
++	static constexpr const char* gpuName() { return "Pinedra GPU prototype"; }
++#endif
++#endif
++	void setClassicFloat(bool enable)
++	{
++		gameResolution = enable ? Vec2i{640, 400} : Vec2i{320, 200};
++#ifdef TFE_PINEDRA_GPU
++		pinedraGpu = false;
++#endif
++	}
++#endif
+ 	bool  widescreen = false;
+ 	bool  asyncFramebuffer = true;
+ 	bool  gpuColorConvert = true;
+@@ -93,7 +118,11 @@ struct TFE_Settings_Graphics
+ 	f32  anisotropyQuality = 1.0f;	// quality of anisotropic filtering, 0 disables.
+ 
+ 	// Reticle
++#ifdef TFE_GPU_3D
++	bool reticleEnable  = true;
++#else
+ 	bool reticleEnable  = false;
++#endif
+ 	s32  reticleIndex   = 6;
+ 	f32  reticleRed     = 0.25f;
+ 	f32  reticleGreen   = 1.00f;
+diff --git a/TheForceEngine/TFE_System/profiler.h b/TheForceEngine/TFE_System/profiler.h
+index 1cd80260d3b8dfd6bba132cb389402213b04dd63..2689f6626e25a6496daae1b85d1309ff0fea7c2b 100644
+--- a/TheForceEngine/TFE_System/profiler.h
++++ b/TheForceEngine/TFE_System/profiler.h
+@@ -9,7 +9,11 @@
+ #include "types.h"
+ #include "system.h"
+ 
++// Pinedra uses the driver's sampling profiler. The desktop profiler
++// allocates strings and searches a map for every sector and portal.
++#ifndef TFE_PINEDRA
+ #define TFE_PROFILE_ENABLED 1
++#endif
+ 
+ #define TOKENPASTE(x, y) x ## y
+ #define TOKENPASTE2(x, y) TOKENPASTE(x, y)
+diff --git a/TheForceEngine/TFE_Ui/imGUI/imgui_impl_sdl2.cpp b/TheForceEngine/TFE_Ui/imGUI/imgui_impl_sdl2.cpp
+index 15db0a843a8fc6d91373e43af480f6d9f216026c..ef4abccfc67703b41c1e4ab6b8ab09246aad7797 100644
+--- a/TheForceEngine/TFE_Ui/imGUI/imgui_impl_sdl2.cpp
++++ b/TheForceEngine/TFE_Ui/imGUI/imgui_impl_sdl2.cpp
+@@ -644,7 +644,16 @@ static void ImGui_ImplSDL2_UpdateGamepadButton(ImGui_ImplSDL2_Data* bd, ImGuiIO&
+ {
+     bool merged_value = false;
+     for (SDL_GameController* gamepad : bd->Gamepads)
++    {
+         merged_value |= SDL_GameControllerGetButton(gamepad, button_no) != 0;
++#ifdef TFE_PINEDRA
++        // Some MiSTer pads only send buttons. Keep settings usable without axes.
++        if (button_no == SDL_CONTROLLER_BUTTON_DPAD_UP)
++            merged_value |= SDL_GameControllerGetButton(gamepad, SDL_CONTROLLER_BUTTON_X) != 0;
++        if (button_no == SDL_CONTROLLER_BUTTON_DPAD_DOWN)
++            merged_value |= SDL_GameControllerGetButton(gamepad, SDL_CONTROLLER_BUTTON_Y) != 0;
++#endif
++    }
+     io.AddKeyEvent(key, merged_value);
+ }
+ 
+@@ -694,9 +703,13 @@ static void ImGui_ImplSDL2_UpdateGamepads()
+     const int thumb_dead_zone = 8000; // SDL_gamecontroller.h suggests using this value.
+     ImGui_ImplSDL2_UpdateGamepadButton(bd, io, ImGuiKey_GamepadStart,       SDL_CONTROLLER_BUTTON_START);
+     ImGui_ImplSDL2_UpdateGamepadButton(bd, io, ImGuiKey_GamepadBack,        SDL_CONTROLLER_BUTTON_BACK);
++#ifndef TFE_PINEDRA
+     ImGui_ImplSDL2_UpdateGamepadButton(bd, io, ImGuiKey_GamepadFaceLeft,    SDL_CONTROLLER_BUTTON_X);              // Xbox X, PS Square
++#endif
+     ImGui_ImplSDL2_UpdateGamepadButton(bd, io, ImGuiKey_GamepadFaceRight,   SDL_CONTROLLER_BUTTON_B);              // Xbox B, PS Circle
++#ifndef TFE_PINEDRA
+     ImGui_ImplSDL2_UpdateGamepadButton(bd, io, ImGuiKey_GamepadFaceUp,      SDL_CONTROLLER_BUTTON_Y);              // Xbox Y, PS Triangle
++#endif
+     ImGui_ImplSDL2_UpdateGamepadButton(bd, io, ImGuiKey_GamepadFaceDown,    SDL_CONTROLLER_BUTTON_A);              // Xbox A, PS Cross
+     ImGui_ImplSDL2_UpdateGamepadButton(bd, io, ImGuiKey_GamepadDpadLeft,    SDL_CONTROLLER_BUTTON_DPAD_LEFT);
+     ImGui_ImplSDL2_UpdateGamepadButton(bd, io, ImGuiKey_GamepadDpadRight,   SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
 diff --git a/TheForceEngine/TFE_Ui/ui.cpp b/TheForceEngine/TFE_Ui/ui.cpp
-index b1095aa06030a1b14213d141950a532c29c9419a..86deca3d1444800be8eea343a5534243a4d989c9 100644
+index b1095aa06030a1b14213d141950a532c29c9419a..2501f6353d1e140533c0a261c27a9af11dc73e96 100644
 --- a/TheForceEngine/TFE_Ui/ui.cpp
 +++ b/TheForceEngine/TFE_Ui/ui.cpp
 @@ -4,7 +4,12 @@
@@ -170,7 +3837,18 @@ index b1095aa06030a1b14213d141950a532c29c9419a..86deca3d1444800be8eea343a5534243
  #include "portable-file-dialogs.h"
  #include "markdown.h"
  #include <SDL.h>
-@@ -32,8 +37,14 @@ bool init(void* window, void* context, s32 uiScale)
+@@ -26,14 +31,27 @@ bool init(void* window, void* context, s32 uiScale)
+ 	ImGui::CreateContext();
+ 	ImGuiIO& io = ImGui::GetIO();
+ 	//io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;     // Enable Keyboard Controls
+-	//io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;      // Enable Gamepad Controls
++#ifdef TFE_PINEDRA
++	io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
++	io.KeyRepeatDelay = 0.40f;
++	io.KeyRepeatRate = 0.10f;
++#endif
+ 
+ 	// Setup Dear ImGui style
  	ImGui::StyleColorsDark();
  
  	// Setup Platform/Renderer bindings
@@ -178,6 +3856,9 @@ index b1095aa06030a1b14213d141950a532c29c9419a..86deca3d1444800be8eea343a5534243
 +	s_renderer = (SDL_Renderer*)context;
 +	if (!ImGui_ImplSDL2_InitForSDLRenderer((SDL_Window*)window, s_renderer) ||
 +	    !ImGui_ImplSDLRenderer2_Init(s_renderer)) { return false; }
++	// MiSTer assigns controller slots on first use, including virtual pads.
++	ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_AutoAll);
++	ImGui::GetStyle().Colors[ImGuiCol_NavHighlight] = ImVec4(1, .82f, .15f, 1);
 +#else
  	ImGui_ImplSDL2_InitForOpenGL((SDL_Window *)window, context);
  	ImGui_ImplOpenGL3_Init(glsl_version);
@@ -185,7 +3866,7 @@ index b1095aa06030a1b14213d141950a532c29c9419a..86deca3d1444800be8eea343a5534243
  
  	// Set the default font (13 px)
  	// TODO: Allow scaled UI, so loading a different font for larger scales.
-@@ -51,12 +62,14 @@ bool init(void* window, void* context, s32 uiScale)
+@@ -51,12 +69,14 @@ bool init(void* window, void* context, s32 uiScale)
  	
  	TFE_Markdown::init(f32(16 * s_uiScale / 100));
  
@@ -200,7 +3881,7 @@ index b1095aa06030a1b14213d141950a532c29c9419a..86deca3d1444800be8eea343a5534243
  	
  	return true;
  }
-@@ -65,7 +78,11 @@ void shutdown()
+@@ -65,7 +85,11 @@ void shutdown()
  {
  	TFE_Markdown::shutdown();
  
@@ -212,7 +3893,7 @@ index b1095aa06030a1b14213d141950a532c29c9419a..86deca3d1444800be8eea343a5534243
  	ImGui_ImplSDL2_Shutdown();
  	ImGui::DestroyContext();
  }
-@@ -88,7 +105,11 @@ void setUiInput(const void* inputEvent)
+@@ -88,7 +112,11 @@ void setUiInput(const void* inputEvent)
  
  void begin()
  {
@@ -224,7 +3905,7 @@ index b1095aa06030a1b14213d141950a532c29c9419a..86deca3d1444800be8eea343a5534243
  	ImGui_ImplSDL2_NewFrame();
  	ImGui::NewFrame();
  	s_guiFrameActive = true; // No way to check if we're inside a frame using ImGui's APIs?
-@@ -97,7 +118,11 @@ void begin()
+@@ -97,7 +125,11 @@ void begin()
  void render()
  {
  	ImGui::Render();
@@ -236,7 +3917,7 @@ index b1095aa06030a1b14213d141950a532c29c9419a..86deca3d1444800be8eea343a5534243
  	s_guiFrameActive = false;
  }
  
-@@ -105,7 +130,11 @@ bool isGuiFrameActive() { return s_guiFrameActive; }
+@@ -105,7 +137,11 @@ bool isGuiFrameActive() { return s_guiFrameActive; }
  
  void invalidateFontAtlas()
  {
@@ -249,10 +3930,83 @@ index b1095aa06030a1b14213d141950a532c29c9419a..86deca3d1444800be8eea343a5534243
  
  /////////////////////////////////////////////////////////////////////////////////////////////////////////
 diff --git a/TheForceEngine/main.cpp b/TheForceEngine/main.cpp
-index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..ba32da9002ee5fa74278a6b46acd2a051c8675b4 100644
+index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..15f963776010565d78edda7e5f508c15064524fa 100644
 --- a/TheForceEngine/main.cpp
 +++ b/TheForceEngine/main.cpp
-@@ -260,6 +260,13 @@ bool sdlInit()
+@@ -1,5 +1,12 @@
+ // main.cpp : Defines the entry point for the application.
+ #include "version.h"
++#ifdef TFE_PINEDRA
++#include "PinedraPointer.h"
++#ifdef TFE_GPU_3D
++#include "PinedraVideo.h"
++#endif
++#include <TFE_DarkForces/darkForcesMain.h>
++#endif
+ #include <SDL.h>
+ #include <TFE_System/types.h>
+ #include <TFE_System/profiler.h>
+@@ -86,6 +93,25 @@ bool validatePath();
+ 
+ void handleEvent(SDL_Event& Event)
+ {
++#ifdef TFE_PINEDRA
++	auto& cursor = PinedraPad::pointer();
++	if (cursor.target != PinedraPad::Pointer::Off)
++	{
++		if (Event.type == SDL_CONTROLLERBUTTONDOWN && Event.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSTICK)
++		{
++			cursor.click(true);
++			return; // R3 opens options only during play.
++		}
++		if (Event.type == SDL_CONTROLLERBUTTONUP && Event.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSTICK)
++			cursor.click(false);
++		if (Event.type == SDL_MOUSEMOTION && !cursor.down && (Event.motion.xrel || Event.motion.yrel))
++		{
++			cursor.active = false;
++			cursor.x = Event.motion.x;
++			cursor.y = Event.motion.y;
++		}
++	}
++#endif
+ 	TFE_Ui::setUiInput(&Event);
+ 	TFE_Settings_Window* windowSettings = TFE_Settings::getWindowSettings();
+ 
+@@ -103,6 +129,9 @@ void handleEvent(SDL_Event& Event)
+ 				TFE_RenderBackend::resize(Event.window.data1, Event.window.data2);
+ 			}
+ 		} break;
++#ifndef TFE_PINEDRA
++		// On Pinedra ImGui's SDL backend opens player one and owns its
++		// lifetime, including hotplug. Do not acquire extra references.
+ 		case SDL_CONTROLLERDEVICEADDED:
+ 		{
+ 			const s32 cIdx = Event.cdevice.which;
+@@ -116,6 +145,7 @@ void handleEvent(SDL_Event& Event)
+ 				SDL_GameControllerOpen(0);
+ 			}
+ 		} break;
++#endif
+ 		case SDL_MOUSEBUTTONDOWN:
+ 		{
+ 			TFE_Input::setMouseButtonDown(MouseButton(Event.button.button - SDL_BUTTON_LEFT));
+@@ -147,6 +177,7 @@ void handleEvent(SDL_Event& Event)
+ 				const KeyboardCode code = KeyboardCode(Event.key.keysym.scancode);
+ 				TFE_Input::setKeyUp(KeyboardCode(Event.key.keysym.scancode));
+ 
++#ifndef TFE_PINEDRA
+ 				// Fullscreen toggle.
+ 				bool altHeld = TFE_Input::keyDown(KEY_LALT) || TFE_Input::keyDown(KEY_RALT);
+ 				if (code == KeyboardCode::KEY_F11 || (code == KeyboardCode::KEY_RETURN && altHeld))
+@@ -154,6 +185,7 @@ void handleEvent(SDL_Event& Event)
+ 					windowSettings->fullscreen = !windowSettings->fullscreen;
+ 					TFE_RenderBackend::enableFullscreen(windowSettings->fullscreen);
+ 				}				
++#endif
+ 			}
+ 		} break;
+ 		case SDL_TEXTINPUT:
+@@ -260,6 +292,25 @@ bool sdlInit()
  		s_displayHeight = std::min(s_displayHeight, (u32)mode.h);
  	}
  
@@ -261,12 +4015,24 @@ index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..ba32da9002ee5fa74278a6b46acd2a05
 +	const bool crt = profile && strcmp(profile, "640x480") == 0;
 +	s_displayWidth = crt ? 640 : 800;
 +	s_displayHeight = crt ? 480 : 600;
++#ifdef TFE_GPU_3D
++	// Collection shares the in-game mode with Config. 640x480 can also be HDMI.
++	if (const char* selection = SDL_getenv("TFE_COLLECTION_MODE"))
++	{
++		auto& mode = TFE_Settings::getGraphicsSettings()->hdmiMode;
++		if (selection[0] >= '0' && selection[0] < '0' + PinedraVideo::modeCount && !selection[1])
++			mode = selection[0] - '0';
++		const auto& size = PinedraVideo::modes[PinedraVideo::checkedMode(mode)];
++		s_displayWidth = size.width;
++		s_displayHeight = size.height;
++	}
++#endif
 +	s_refreshRate = 60;
 +#endif
  	s_monitorWidth  = mode.w;
  	s_monitorHeight = mode.h;
  
-@@ -541,6 +548,19 @@ int main(int argc, char* argv[])
+@@ -541,6 +592,26 @@ int main(int argc, char* argv[])
  	// Override settings with command line options.
  	parseCommandLine(argc, argv);
  
@@ -275,18 +4041,68 @@ index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..ba32da9002ee5fa74278a6b46acd2a05
 +	s_startupGame = Game_Dark_Forces;
 +	auto* video = TFE_Settings::getGraphicsSettings();
 +	video->rendererIndex = 0;
-+	video->gameResolution = {320, 200};
-+	video->widescreen = video->bloomEnabled = false;
++	video->widescreen = false; // The classic framebuffer remains 4:3.
++#ifndef TFE_GPU_3D
++	video->bloomEnabled = false;
++#endif
 +	video->asyncFramebuffer = video->gpuColorConvert = false;
-+	video->frameRateLimit = 60;
-+	video->vsync = true;
++	// The swap interval follows the display, including high-refresh HDMI.
++	// Avoid a second fixed-rate limiter when the driver already waits.
++	video->frameRateLimit = 0;
 +	auto& source = TFE_Settings::getGameSettings()->header[Game_Dark_Forces];
-+	snprintf(source.sourcePath, sizeof(source.sourcePath), "%sgame-data/", TFE_Paths::getPath(PATH_PROGRAM));
++	const char* data = SDL_getenv("TFE_GAME_DATA");
++	if (data && *data)
++		snprintf(source.sourcePath, sizeof(source.sourcePath), "%s/", data);
++	else
++		snprintf(source.sourcePath, sizeof(source.sourcePath), "%sgame-data/", TFE_Paths::getPath(PATH_PROGRAM));
 +#endif
  	// Setup game paths.
  	// Get the current game.
  	const TFE_Game* game = TFE_Settings::getGame();
-@@ -659,6 +679,9 @@ int main(int argc, char* argv[])
+@@ -557,6 +628,7 @@ int main(int argc, char* argv[])
+ 	TFE_System::logWrite(LOG_MSG, "Paths", "User Documents: \"%s\"", TFE_Paths::getPath(PATH_USER_DOCUMENTS));
+ 	TFE_System::logWrite(LOG_MSG, "Paths", "Source Data: \"%s\"",    TFE_Paths::getPath(PATH_SOURCE_DATA));
+ 
++#ifndef TFE_PINEDRA
+ 	// Create a screenshot directory
+ 	char screenshotDir[TFE_MAX_PATH];
+ 	TFE_Paths::appendPath(TFE_PathType::PATH_USER_DOCUMENTS, "Screenshots/", screenshotDir);
+@@ -564,7 +636,7 @@ int main(int argc, char* argv[])
+ 	{
+ 		FileUtil::makeDirectory(screenshotDir);
+ 	}
+-
++#endif
+ 	// Create a mods temporary directory.
+ 	char tempPath[TFE_MAX_PATH];
+ 	sprintf(tempPath, "%sTemp/", TFE_Paths::getPath(PATH_PROGRAM_DATA));
+@@ -572,8 +644,9 @@ int main(int argc, char* argv[])
+ 	{
+ 		FileUtil::makeDirectory(tempPath);
+ 	}
++#ifndef TFE_PINEDRA
+ 	generateScreenshotTime();
+-
++#endif
+ 	// Create Replay Directory
+ 	initReplays();
+ 
+@@ -630,12 +703,14 @@ int main(int argc, char* argv[])
+ 	// Uncomment to test memory region allocator.
+ 	// TFE_Memory::region_test();
+ 
++#ifndef TFE_PINEDRA
+ 	// Color correction.
+ 	const ColorCorrection colorCorrection = { graphics->brightness, graphics->contrast, graphics->saturation, graphics->gamma };
+ 	TFE_RenderBackend::setColorCorrection(graphics->colorCorrection, &colorCorrection);
+ 
+ 	// Optional Reticle.
+ 	reticle_init();
++#endif
+ 	// Scripting system.
+ 	TFE_ForceScript::init();
+ 		
+@@ -659,6 +734,9 @@ int main(int argc, char* argv[])
  	// Start reading the mods immediately?
  	TFE_FrontEndUI::modLoader_read();
  
@@ -296,7 +4112,7 @@ index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..ba32da9002ee5fa74278a6b46acd2a05
  	// Game loop
  	u32 frame = 0u;
  	bool showPerf = false;
-@@ -667,6 +690,9 @@ int main(int argc, char* argv[])
+@@ -667,6 +745,9 @@ int main(int argc, char* argv[])
  	TFE_System::logWrite(LOG_MSG, "Progam Flow", "The Force Engine Game Loop Started");
  	while (s_loop && !TFE_System::quitMessagePosted())
  	{
@@ -306,3 +4122,116 @@ index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..ba32da9002ee5fa74278a6b46acd2a05
  		minimized = TFE_RenderBackend::isWindowMinimized();
  
  		TFE_FRAME_BEGIN();
+@@ -688,6 +769,20 @@ int main(int argc, char* argv[])
+ 		}
+ 
+ 		// System events
++#ifdef TFE_PINEDRA
++		if (s_curState == APP_STATE_GAME && s_curGame) TFE_Jedi::task_waitForTick();
++		using PinedraPad::Pointer;
++#ifdef TFE_GPU_3D
++		DisplayInfo currentDisplay;
++		TFE_RenderBackend::getDisplayInfo(&currentDisplay);
++		s_displayWidth = currentDisplay.width;
++		s_displayHeight = currentDisplay.height;
++#endif
++		auto& cursor = PinedraPad::pointer();
++		const bool frontend = TFE_FrontEndUI::isConfigMenuOpen() || s_curState == APP_STATE_MENU;
++		const bool native = s_curState == APP_STATE_GAME && s_curGame && TFE_DarkForces::hasMenuCursor();
++		cursor.begin(frontend ? Pointer::Frontend : native ? Pointer::Native : Pointer::Off, s_displayWidth, s_displayHeight);
++#endif
+ 		SDL_Event event;
+ 		while (SDL_PollEvent(&event)) { handleEvent(event); }
+ 
+@@ -699,6 +794,33 @@ int main(int argc, char* argv[])
+ 			continue;
+ 		}
+ 
++#ifdef TFE_PINEDRA
++		// SDL_GetMouseState has now run. Route the virtual mouse only to
++		// the visible UI, never to the weapon or player movement bindings.
++		auto& io = ImGui::GetIO();
++		static bool imguiClick = false;
++		if (cursor.target != Pointer::Off)
++			cursor.update(getAxis(AXIS_RIGHT_X), getAxis(AXIS_RIGHT_Y), (float)TFE_System::getDeltaTimeRaw(), s_displayWidth, s_displayHeight);
++		if (cursor.target == Pointer::Native && cursor.active)
++		{
++			cursor.nativeInput = true;
++			setMousePos((int)cursor.x, (int)cursor.y);
++		}
++		io.MouseDrawCursor = frontend && cursor.active;
++		if (io.MouseDrawCursor) io.AddMousePosEvent(cursor.x, cursor.y);
++		if (frontend && cursor.pressed && !imguiClick)
++		{
++			io.AddMouseButtonEvent(0, true);
++			imguiClick = true;
++		}
++		if (imguiClick && (!frontend || !cursor.down))
++		{
++			io.AddMouseButtonEvent(0, false);
++			imguiClick = false;
++		}
++		if (frontend) cursor.pressed = false;
++#endif
++
+ 		// Can we save?
+ 		TFE_FrontEndUI::setCanSave(s_curGame ? s_curGame->canSave() : false);
+ 
+@@ -805,6 +927,13 @@ int main(int argc, char* argv[])
+ 			}
+ 
+ 			bool toggleSystemMenu = systemMenuKeyCombo();
++#ifdef TFE_PINEDRA
++			if (TFE_FrontEndUI::isConfigMenuOpen() && TFE_Input::buttonPressed(CONTROLLER_BUTTON_B) &&
++				!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) && !ImGui::IsAnyItemActive())
++			{
++				toggleSystemMenu = true;
++			}
++#endif
+ 			if (TFE_FrontEndUI::isConfigMenuOpen() && (toggleSystemMenu || TFE_Input::keyPressed(KEY_ESCAPE)))
+ 			{
+ 				// "Eat" the escape key so it doesn't also open the Escape menu.
+@@ -840,6 +969,7 @@ int main(int argc, char* argv[])
+ 			}
+ 		}
+ 
++#ifndef TFE_PINEDRA
+ 		// Take screenshot handler
+ 		if (inputMapping_getActionState(IADF_SCREENSHOT) == STATE_PRESSED)
+ 		{
+@@ -880,7 +1010,7 @@ int main(int argc, char* argv[])
+ 				_recording = false;
+ 			}
+ 		}
+-
++#endif
+ 		const bool isConsoleOpen = TFE_FrontEndUI::isConsoleOpen();
+ 		bool endInputFrame = true;
+ 		if (s_curState == APP_STATE_EDITOR)
+@@ -992,7 +1122,9 @@ int main(int argc, char* argv[])
+ 	}
+ 	s_soundPaused = false;
+ 	game_destroy();
++#ifndef TFE_PINEDRA
+ 	reticle_destroy();
++#endif
+ 	inputMapping_shutdown();
+ 
+ 	// Cleanup
+@@ -1003,7 +1135,9 @@ int main(int argc, char* argv[])
+ 	TFE_Palette::freeAll();
+ 	TFE_RenderBackend::updateSettings();
+ 	TFE_Settings::shutdown();
++#ifndef TFE_PINEDRA
+ 	TFE_Jedi::texturepacker_freeGlobal();
++#endif
+ 	TFE_RenderBackend::destroy();
+ 	TFE_SaveSystem::destroy();
+ 	TFE_ForceScript::destroy();
+@@ -1082,4 +1216,4 @@ void parseOption(const char* name, const std::vector<const char*>& values, bool
+ 			TFE_Settings::getTempSettings()->exit_after_replay = true;
+ 		}
+ 	}
+-}
+\ No newline at end of file
++}

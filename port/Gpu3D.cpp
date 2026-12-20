@@ -1,0 +1,611 @@
+// Fixed-function consumer of TFE's RClassic_GPU portal traversal.
+// Positions stay in world space through batching. OpenGL handles the view
+// transform, perspective division, near clipping, depth and texturing.
+#define GL_GLEXT_PROTOTYPES 1
+#include "PinedraGL.h"
+#include <TFE_DarkForces/darkForcesMain.h>
+#include <TFE_Jedi/Renderer/jediRenderer.h>
+#include <TFE_Jedi/Renderer/rcommon.h>
+#include <TFE_Jedi/Renderer/RClassic_GPU/frustum.h>
+#include <TFE_Jedi/Renderer/RClassic_GPU/sectorDisplayList.h>
+#include <TFE_Jedi/Renderer/RClassic_GPU/spriteDisplayList.h>
+#include <TFE_Jedi/Renderer/RClassic_GPU/modelGPU.h>
+#include <TFE_Jedi/Renderer/RClassic_GPU/debug.h>
+#include <TFE_Jedi/Level/rsector.h>
+#include <TFE_Jedi/Level/rwall.h>
+#include <TFE_Asset/modelAsset_jedi.h>
+#include <TFE_Jedi/Level/level.h>
+#include <cmath>
+
+namespace TFE_Jedi {
+extern Mat3 s_cameraMtx;
+extern Mat4 s_cameraProj;
+extern Vec3f s_cameraPos, s_cameraDir;
+void pinedra_traverseScene(RSector* sector);
+}
+
+namespace PinedraGpu {
+using namespace TFE_Jedi;
+namespace {
+void flushRun() {} // No screen-space column span queue in this build.
+unsigned worldBatches, triangles;
+constexpr int maxPoints = FRUSTUM_PLANE_MAX + 40;
+
+struct Point {
+    Vec3f p;
+    float s, t;
+};
+
+// Sutherland-Hodgman in world space replaces gl_ClipDistance. A clipped
+// convex polygon gains at most one vertex for each additional plane.
+int clip(const Point* in, int n, Point* out, const Vec4f& plane) {
+    auto dist = [&](const Point& v) { return frustum_planeDist(&plane,&v.p); };
+    Point a = in[n-1];
+    float da = dist(a);
+    int count = 0;
+    for (int i=0; i<n; ++i) {
+        const Point& b = in[i];
+        const float db = dist(b);
+        if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
+            const float t = da/(da-db);
+            if (count>=maxPoints) return 0;
+            out[count++] = {{a.p.x+t*(b.p.x-a.p.x), a.p.y+t*(b.p.y-a.p.y), a.p.z+t*(b.p.z-a.p.z)},
+                            a.s+t*(b.s-a.s), a.t+t*(b.t-a.t)};
+        }
+        if (db >= 0) {
+            if (count>=maxPoints) return 0;
+            out[count++] = b;
+        }
+        a = b;
+        da = db;
+    }
+    return count;
+}
+
+float depth(const Vec3f& v) {
+    return (v.x-s_cameraPos.x)*s_cameraDir.x + (v.y-s_cameraPos.y)*s_cameraDir.y +
+           (v.z-s_cameraPos.z)*s_cameraDir.z;
+}
+
+void ambient(int value) {
+    s_sectorAmbient = s_flatLighting ? s_flatAmbient : value;
+    s_scaledAmbient = (s_sectorAmbient>>1) + (s_sectorAmbient>>2) + (s_sectorAmbient>>3);
+}
+
+void emit(const Material& material, const Point* points, int n) {
+    Batch& batch = batchFor(material,n);
+    const unsigned base = batch.vertices.size();
+    for (int i=0;i<n;++i) {
+        const Point& p = points[i];
+        Vertex v(p.p.x,p.p.y,p.s,p.t);
+        v.z = p.p.z;
+        batch.vertices.push_back(v);
+        if (i>=2) {
+            batch.indices.push_back(GLushort(base));
+            batch.indices.push_back(GLushort(base+i-1));
+            batch.indices.push_back(GLushort(base+i));
+        }
+    }
+    triangles += n-2;
+}
+
+// Fixed-function GL has one palette per texture. Break long surfaces only
+// where the Jedi distance ramp actually changes their colormap row. Adjacent
+// floor triangles then agree on illumination at the shared edge.
+float breaks[160];
+int breakCount;
+void lightBreaks() {
+    breakCount=0;
+    for (int i=1;i<128;++i) {
+        if (i==64 || (s_lightSourceRamp && s_lightSourceRamp[i]!=s_lightSourceRamp[i-1]))
+            breaks[breakCount++]=i*.25f;
+    }
+    for (int i=2;i<=22;++i) breaks[breakCount++]=16.f*i;
+}
+
+void surface(Material material, const Point* points, int n, int light) {
+    static Point sides[3][maxPoints];
+    float z0=depth(points[0].p), z1=z0;
+    for (int i=1;i<n;++i) {
+        float z=depth(points[i].p);
+        z0=std::min(z,z0);
+        z1=std::max(z,z1);
+    }
+    material.light=RClassic_Float::computeLighting(z0,light);
+    const Vec3f d=s_cameraDir;
+    const float eye=d.x*s_cameraPos.x+d.y*s_cameraPos.y+d.z*s_cameraPos.z;
+    int side=0;
+    for (int i=0;i<breakCount && breaks[i]<z1;++i) {
+        float z=breaks[i];
+        if (z<=z0) continue;
+        auto next=RClassic_Float::computeLighting(z,light);
+        if (next==material.light) continue;
+        int count=clip(points,n,sides[2],{-d.x,-d.y,-d.z,eye+z});
+        if (count>=3) emit(material,sides[2],count);
+        n=clip(points,n,sides[side],{d.x,d.y,d.z,-eye-z});
+        if (n<3) return;
+        points=sides[side];
+        side^=1;
+        material.light=next;
+    }
+    emit(material,points,n);
+}
+
+bool polygon(Material material, const Point* points, int n, int light=0, bool full=false, bool distanceBands=false) {
+    if (n<3 || n>32) return false;
+    static Point work[2][maxPoints];
+    const Frustum* f = frustum_getBack();
+    for (unsigned i=0;i<f->planeCount;++i) {
+        Point* out = work[i&1];
+        n = clip(points,n,out,f->planes[i]);
+        if (n<3) return false;
+        points=out;
+    }
+    if (distanceBands && !full) {
+        surface(material,points,n,light);
+        return true;
+    }
+    if (!full) {
+        float z = 0;
+        for (int i=0;i<n;++i) z += depth(points[i].p);
+        material.light = RClassic_Float::computeLighting(z/n,light);
+    }
+    emit(material,points,n);
+    return true;
+}
+
+void flat(const TextureData* tex, Vec2f a, Vec2f b, float height, vec2_fixed offset) {
+    if (!supported(tex)) return;
+    auto vertex = [&](float x,float z) -> Point {
+        return {{x,height,z}, (z-fixed16ToFloat(offset.z))*8/tex->height,
+                (fixed16ToFloat(offset.x)-x)*8/tex->width};
+    };
+    // Each visible edge sweeps a triangle back to the eye's XZ. The
+    // portal's near plane removes the part in the preceding sector.
+    Point tri[] = {vertex(a.x,a.z), vertex(b.x,b.z), vertex(s_cameraPos.x,s_cameraPos.z)};
+    polygon({tex->image,nullptr,tex->width,tex->height},tri,3,0,false,true);
+}
+
+// Fixed-function equivalent of the desktop cylindrical sky lookup.
+// The image is sampled on a camera-centred cylinder, with clamped poles.
+const TextureData* skyTexture;
+vec2_fixed skyOffset;
+void skyCylinder() {
+    if (!skyTexture) return;
+    const auto& t=*skyTexture;
+    fixed16_16 px,py;
+    getSkyParallax(&px,&py);
+    const float h=fixed16ToFloat(py);
+    const float radius=512;
+    const float slope=0.78539816f*(h<1024 ? 1.5f : 1.f);
+    const float cap=1.f/slope;
+    const float heights[]={-4.f,-cap,cap,4.f};
+    constexpr int steps=64;
+    static const auto ring=[](){
+        std::array<Vec2f,steps+1> points{};
+        for (int i=0;i<steps;++i) {
+            float a=6.283185307f*i/steps;
+            points[i]={sinf(a),cosf(a)};
+        }
+        points[steps]=points[0];
+        return points;
+    }();
+    auto vertex=[&](int i,float y)->Point {
+        float v=100.f+(100.f+h/8)*std::min(.9921875f,std::max(-.9921875f,slope*y));
+        float u=fixed16ToFloat(px)*i/steps+fixed16ToFloat(skyOffset.x);
+        return {{s_cameraPos.x+radius*ring[i].x,s_cameraPos.y+radius*y,s_cameraPos.z+radius*ring[i].z},
+                -(v+fixed16ToFloat(skyOffset.z))/t.height,u/t.width};
+    };
+    for (int i=0;i<steps;++i) {
+        for (int j=0;j<3;++j) {
+            Point quad[]={vertex(i,heights[j]),vertex(i+1,heights[j]),vertex(i+1,heights[j+1]),vertex(i,heights[j+1])};
+            polygon({t.image,nullptr,t.width,t.height,nullptr,false,Layout::Sky},quad,4,0,true);
+        }
+    }
+}
+
+void segment(RSector* sector, GPUCachedSector* cached, SegmentClipped* edge, bool solid) {
+    RWall& w = sector->walls[edge->seg->id];
+    w.seen = JTRUE;
+    ambient(floor16(sector->ambient));
+    const Vec2f a=edge->v0, b=edge->v1;
+    const float top=cached->ceilingHeight, bottom=cached->floorHeight;
+    if (!skyTexture && (sector->flags1 & SEC_FLAGS1_EXTERIOR) && sector->ceilTex && supported(*sector->ceilTex)) {
+        skyTexture=*sector->ceilTex;
+        skyOffset=sector->ceilOffset;
+    }
+    if (!skyTexture && (sector->flags1 & SEC_FLAGS1_PIT) && sector->floorTex && supported(*sector->floorTex)) {
+        skyTexture=*sector->floorTex;
+        skyOffset=sector->floorOffset;
+    }
+    if (sector->floorTex && bottom>s_cameraPos.y && !(sector->flags1 & SEC_FLAGS1_PIT))
+        flat(*sector->floorTex,a,b,bottom,sector->floorOffset);
+    if (sector->ceilTex && top<s_cameraPos.y && !(sector->flags1 & SEC_FLAGS1_EXTERIOR))
+        flat(*sector->ceilTex,a,b,top,sector->ceilOffset);
+
+    if (solid || ((sector->flags1 & SEC_FLAGS1_NOWALL_DRAW) &&
+        (sector->flags1 & (SEC_FLAGS1_PIT|SEC_FLAGS1_EXTERIOR)))) return;
+    const float x=fixed16ToFloat(w.w0->x), z=fixed16ToFloat(w.w0->z);
+    const float dx=fixed16ToFloat(w.w1->x)-x, dz=fixed16ToFloat(w.w1->z)-z;
+    const float len2=dx*dx+dz*dz;
+    if (len2<1e-10f) return;
+    const float scale=fixed16ToFloat(w.length)*8/len2;
+    const float ua=((a.x-x)*dx+(a.z-z)*dz)*scale, ub=((b.x-x)*dx+(b.z-z)*dz)*scale;
+    auto panel = [&](const TextureData* tex, vec2_fixed off, float y0, float y1, float base,
+                     bool masked, bool sign) {
+        if (y0>=y1) return;
+        const int light = floor16(w.wallLight);
+        auto face = [&](const TextureData* t, Vec2f l, Vec2f r, float hi, float lo,
+                        float u0, float u1, float v0, float v1, bool decal) {
+            Point quad[] = {{{l.x,hi,l.z},v0,u0},{{r.x,hi,r.z},v0,u1},
+                            {{r.x,lo,r.z},v1,u1},{{l.x,lo,l.z},v1,u0}};
+            polygon({t->image,nullptr,t->width,t->height,nullptr,masked || decal,
+                    decal ? Layout::Sign : Layout::World},quad,4,light,decal && (w.flags1 & WF1_ILLUM_SIGN),true);
+        };
+        float u0=ua+fixed16ToFloat(off.x), u1=ub+fixed16ToFloat(off.x);
+        if (supported(tex)) {
+            const float flip=(w.flags1 & WF1_FLIP_HORIZ) ? -1.0f : 1.0f;
+            const float v=fixed16ToFloat(off.z);
+            face(tex,a,b,y0,y1,flip*u0/tex->width,flip*u1/tex->width,
+                ((base-y0)*8+v)/tex->height,((base-y1)*8+v)/tex->height,false);
+        }
+        if (!sign || !w.signTex || !supported(*w.signTex) || u1<=u0) return;
+        const TextureData* t=*w.signTex;
+        u0-=fixed16ToFloat(w.signOffset.x);
+        u1-=fixed16ToFloat(w.signOffset.x);
+        float start=std::max(0.f,u0), end=std::min(float(t->width),u1);
+        float origin=base+fixed16ToFloat(w.signOffset.z)/8;
+        float hi=std::max(y0,origin-t->height/8.f), lo=std::min(y1,origin);
+        if (end<=start || hi>=lo) return;
+        auto at=[&](float u)->Vec2f {
+            const float f=(u-u0)/(u1-u0);
+            return {a.x+f*(b.x-a.x),a.z+f*(b.z-a.z)};
+        };
+        face(t,at(start),at(end),hi,lo,start/t->width,end/t->width,
+            (origin-hi)*8/t->height,(origin-lo)*8/t->height,true);
+    };
+    RSector* next=w.nextSector;
+    if (!next) {
+        panel(w.midTex,w.midOffset,top,bottom,bottom,false,true);
+        return;
+    }
+    float nt=fixed16ToFloat(next->ceilingHeight), nb=fixed16ToFloat(next->floorHeight);
+    if ((w.drawFlags&::WDF_TOP) && !(next->flags1 & SEC_FLAGS1_EXT_ADJ))
+        panel(w.topTex,w.topOffset,top,std::min(bottom,nt),nt,false,!(w.drawFlags&::WDF_BOT));
+    if ((w.drawFlags&::WDF_BOT) && !(next->flags1 & SEC_FLAGS1_EXT_FLOOR_ADJ))
+        panel(w.botTex,w.botOffset,std::max(top,nb),bottom,bottom,false,true);
+    if (w.flags1 & WF1_ADJ_MID_TEX)
+        panel(w.midTex,w.midOffset,std::max(top,nt),std::min(bottom,nb),std::min(bottom,nb),true,false);
+}
+
+void target(void* obj) {
+    for (int i=0;i<s_drawnObjCount;++i) if (s_drawnObj[i]==obj) return;
+    if (s_drawnObjCount<MAX_DRAWN_OBJ_STORE) s_drawnObj[s_drawnObjCount++]=static_cast<SecObject*>(obj);
+}
+
+// Material indices and UVs come directly from the loaded 3DO. Transform
+// once per object so the portal planes can clip faces in world space.
+void drawMesh(void* obj, JediModel* mesh, Vec3f pos, fixed16_16* transform, int light,
+           Vec2f floorOffset, Vec2f ceilOffset) {
+    if (!mesh || !mesh->vertices || mesh->vertexCount<=0 ||
+        !frustum_sphereInside(pos,fixed16ToFloat(mesh->radius))) return;
+    static std::vector<Vec3f> verts;
+    verts.resize(mesh->vertexCount);
+    float m[9];
+    for (int i=0;i<9;++i) m[i]=fixed16ToFloat(transform[i]);
+    for (int i=0;i<mesh->vertexCount;++i) {
+        const auto& v=mesh->vertices[i];
+        float x=fixed16ToFloat(v.x), y=fixed16ToFloat(v.y), z=fixed16ToFloat(v.z);
+        verts[i]={pos.x+x*m[0]+y*m[1]+z*m[2],pos.y+x*m[3]+y*m[4]+z*m[5],pos.z+x*m[6]+y*m[7]+z*m[8]};
+    }
+    static const auto colors=[](){
+        std::array<u8,256> entries{};
+        for (int i=0;i<256;++i) entries[i]=u8(i);
+        return entries;
+    }();
+    ambient(light);
+    const unsigned before=modelFaces;
+    for (int i=0;i<mesh->polygonCount;++i) {
+        const auto& face=mesh->polygons[i];
+        if (!face.indices || face.vertexCount<3 || face.vertexCount>4) continue;
+        const TextureData* tex=supported(face.texture) ? face.texture : nullptr;
+        bool plane=face.shading==PSHADE_PLANE;
+        if (!(plane || ((face.shading&PSHADE_TEXTURE) && face.uv))) tex=nullptr;
+        Point q[4];
+        int j=0;
+        for (;j<face.vertexCount;++j) {
+            int index=face.indices[j];
+            if (index<0 || index>=mesh->vertexCount) break;
+            Vec3f v=verts[index];
+            if (tex && plane) {
+                Vec2f off=v.y>s_cameraPos.y ? floorOffset : ceilOffset;
+                q[j]={v,(v.z-off.z)*8/tex->height,(off.x-v.x)*8/tex->width};
+            } else if (tex) {
+                q[j]={v,fixed16ToFloat(face.uv[j].y)/tex->height,fixed16ToFloat(face.uv[j].x)/tex->width};
+            } else {
+                q[j]={v,.5f,(face.color+.5f)/256};
+            }
+        }
+        if (j!=face.vertexCount) continue;
+        Material mat=tex ? Material{tex->image,nullptr,tex->width,tex->height} :
+                           Material{colors.data(),nullptr,256,1};
+        if (polygon(mat,q,j)) ++modelFaces;
+    }
+    if (modelFaces>before) target(obj);
+}
+
+void billboard(const SpriteDrawFrame& f) {
+    auto* cell=WAX_CellPtr(f.basePtr,f.frame);
+    if (!cell || cell->sizeX<1 || cell->sizeX>1024 || cell->sizeY<1 || cell->sizeY>WAX_DECOMPRESS_SIZE) return;
+    int w=padded(cell->sizeX), h=padded(cell->sizeY);
+    float dx=f.v1.x-f.v0.x, dz=f.v1.z-f.v0.z;
+    float len2=dx*dx+dz*dz;
+    if (len2<=0) return;
+    auto u = [&](Vec2f p) {
+        float t=((p.x-f.v0.x)*dx+(p.z-f.v0.z)*dz)/len2;
+        return (f.frame->flip?1-t:t)*cell->sizeX/w;
+    };
+    float bot=f.posY+fixed16ToFloat(f.frame->offsetY), top=bot-fixed16ToFloat(f.frame->heightWS);
+    float v=float(cell->sizeY)/h;
+    Point q[]={{{f.c0.x,top,f.c0.z},u(f.c0),v},{{f.c1.x,top,f.c1.z},u(f.c1),v},
+               {{f.c1.x,bot,f.c1.z},u(f.c1),0},{{f.c0.x,bot,f.c0.z},u(f.c0),0}};
+    ambient(floor16(f.curSector->ambient));
+    if (polygon({static_cast<const u8*>(f.basePtr),nullptr,w,h,cell,true},q,4,0,f.fullbright)) {
+        ++sprites;
+        target(f.objPtr);
+    }
+}
+}
+
+bool drawWorld3D(RSector* sector) {
+    if (!active) return false;
+    triangles=0;
+    skyTexture=nullptr;
+    lightBreaks();
+    pinedra_traverseScene(sector);
+    if (skyTexture) {
+        frustum_push(*frustum_getFront());
+        skyCylinder();
+        frustum_pop();
+    }
+    worldBatches=batchCount;
+    return true;
+}
+
+namespace {
+void drawScene(const uint32_t* palette, bool emissive)
+{
+    glDisable(GL_ALPHA_TEST);
+    if (!emissive && skyTexture) {
+        glDepthMask(GL_FALSE);
+        for (unsigned i=0;i<worldBatches;++i)
+            if (batches[i].material.layout==Layout::Sky) submit(batches[i],palette,emissive);
+        glDepthMask(GL_TRUE);
+    }
+    for (unsigned i=0;i<worldBatches;++i)
+        if (!batches[i].material.masked && batches[i].material.layout!=Layout::Sky) submit(batches[i],palette,emissive);
+    glEnable(GL_ALPHA_TEST);
+    for (unsigned i=0;i<worldBatches;++i) {
+        const Batch& b=batches[i];
+        if (!b.material.masked) continue;
+        if (b.material.layout==Layout::Sign) {
+            glEnable(GL_POLYGON_OFFSET_FILL);
+            glPolygonOffset(-1,-2);
+        }
+        submit(b,palette,emissive);
+        if (b.material.layout==Layout::Sign) glDisable(GL_POLYGON_OFFSET_FILL);
+    }
+}
+
+// Fixed-function equivalent of TFE's material, downsample and merge passes.
+// Draw directly into small textures. No window readback or CPU pixel filter.
+struct Target {
+    GLuint texture = 0, fbo = 0;
+    int width, height;
+
+    void bind() const {
+        glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
+        glViewport(0, 0, width, height);
+    }
+    bool create() {
+        glGenTextures(1, &texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glGenFramebuffersEXT(1, &fbo);
+        glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, texture, 0);
+        return fbo && texture && glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT) == GL_FRAMEBUFFER_COMPLETE_EXT;
+    }
+    void destroy() {
+        if (fbo) glDeleteFramebuffersEXT(1, &fbo);
+        if (texture) glDeleteTextures(1, &texture);
+        fbo = texture = 0;
+    }
+};
+Target mask{0,0,256,128}, glow{0,0,128,64};
+bool unavailable;
+void releaseBloom() {
+    mask.destroy();
+    glow.destroy();
+    unavailable = false;
+}
+
+bool prepareBloom() {
+    if (unavailable) return false;
+    if (glow.fbo) return true;
+    const bool ok = mask.create() && glow.create();
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+    if (!ok) {
+        SDL_Log("Pinedra bloom targets unavailable");
+        releaseBloom();
+        unavailable = true;
+    }
+    return ok;
+}
+
+// Draw a filtered sample or the final additive layer in normalized coordinates.
+void composite(const Target& source, float weight, float u, float v) {
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_ALPHA_TEST);
+    glDisableClientState(GL_COLOR_ARRAY);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glBindTexture(GL_TEXTURE_2D, source.texture);
+    glColor4f(weight,weight,weight,1);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glBegin(GL_TRIANGLE_STRIP);
+    glTexCoord2f(u,v); glVertex2f(-1,-1);
+    glTexCoord2f(1+u,v); glVertex2f(1,-1);
+    glTexCoord2f(u,1+v); glVertex2f(-1,1);
+    glTexCoord2f(1+u,1+v); glVertex2f(1,1);
+    glEnd();
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+}
+
+void restoreWorldState() {
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_ALPHA_TEST);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE);
+}
+
+void drawBloomMask(const uint32_t* palette, float spread, int outputWidth, int outputHeight) {
+    mask.bind();
+    glClearColor(0,0,0,1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    drawScene(palette, true);
+    glow.bind();
+    glClear(GL_COLOR_BUFFER_BIT);
+    const float dy = (0.25f + 1.5f * spread) / mask.height;
+    const float dx = dy * outputHeight / outputWidth;
+    for (float x : {-dx,dx})
+        for (float y : {-dy,dy})
+            composite(mask, .25f, x, y);
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+    glViewport(0,0,outputWidth,outputHeight);
+    restoreWorldState();
+}
+}
+
+// Native menus replace the 4:3 canvas. Don't leave pieces of the frozen
+// widescreen HUD visible in the margins.
+bool drawingWorld() { return active && !TFE_DarkForces::hasMenuCursor(); }
+
+bool render(SDL_Renderer* renderer, const uint32_t* palette) {
+    if (!drawingWorld()) return false;
+    SDL_RenderFlush(renderer);
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT | GL_CLIENT_PIXEL_STORE_BIT);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glClearDepth(1);
+    glDepthFunc(GL_LESS);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glAlphaFunc(GL_GREATER,0.5f);
+    if (memcmp(lastPalette,palette,sizeof(lastPalette))) {
+        ++paletteVersion;
+        memcpy(lastPalette,palette,sizeof(lastPalette));
+    }
+    // TFE's positive Y points down. Its rows become the GL camera axes.
+    const auto& m=s_cameraMtx;
+    const GLfloat view[]={m.m0.x,-m.m1.x,m.m2.x,0, m.m0.y,-m.m1.y,m.m2.y,0,
+                          m.m0.z,-m.m1.z,m.m2.z,0, 0,0,0,1};
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    const float nearZ=0.1f, x=nearZ/s_cameraProj.m0.x, y=nearZ/s_cameraProj.m1.y;
+    glFrustum(-x,x,-y,y,nearZ,4096.0);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadMatrixf(view);
+    glTranslatef(-s_cameraPos.x,-s_cameraPos.y,-s_cameraPos.z);
+    int w, h;
+    SDL_GL_GetDrawableSize(SDL_GL_GetCurrentWindow(), &w, &h);
+    const auto& graphics = *TFE_Settings::getGraphicsSettings();
+    updateWorldFilters(graphics.useBilinear, graphics.useMipmapping);
+    const bool bloom = graphics.bloomEnabled && graphics.bloomStrength > 0 && prepareBloom();
+    if (bloom) drawBloomMask(palette, graphics.bloomSpread, w, h);
+    // Clearing the window before a target switch would force the GPU to
+    // store and reload an otherwise empty full-resolution framebuffer.
+    glClearColor(0,0,0,1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    drawScene(palette, false);
+    if (bloom) {
+        composite(glow, graphics.bloomStrength, 0, 0);
+        restoreWorldState();
+    }
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glEnable(GL_WINDOW_VERTICES_PND);
+    glWindowOriginPND(GL_UPPER_LEFT);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    // TFE reuses the last scene while paused. Position its screen quads
+    // at presentation time so menu changes also update the frozen HUD.
+    const int scale = PinedraVideo::hudScale(graphics.hudPixelScale,w,h);
+    static std::vector<Vertex> screen;
+    for (unsigned i=worldBatches;i<batchCount;++i) {
+        const Batch& batch = batches[i];
+        screen.assign(batch.vertices.begin(),batch.vertices.end());
+        const Layout layout = batch.material.layout;
+        const bool panel = layout == Layout::Hud;
+        const int originX = panel && screen.front().x < 0 ? w : 0;
+        for (auto& vertex : screen) {
+            if (layout == Layout::Weapon) {
+                vertex.x = PinedraVideo::margin(w,h) + vertex.x * (PinedraVideo::canvasWidth(h)/640.f);
+                vertex.y *= h/400.f;
+            } else {
+                vertex.x = originX + vertex.x * scale;
+                vertex.y = (panel ? h : 0) + vertex.y * scale;
+            }
+        }
+        submit(batch,palette,false,screen.data());
+    }
+    glDisable(GL_WINDOW_VERTICES_PND);
+    glWindowOriginPND(GL_LOWER_LEFT);
+    glPopClientAttrib();
+    glPopAttrib();
+    static unsigned frames;
+    if ((frames++ % 120)==0)
+        SDL_Log("Pinedra 3D: %d portals, %d segments, %d sprites, %u model faces, %u triangles, %u batches, pitch %.3f, GL error %x",
+            s_portalsTraversed,s_wallSegGenerated,sprites,modelFaces,triangles,batchCount,s_cameraDir.y,glGetError());
+    return true;
+}
+}
+
+namespace TFE_Jedi {
+void sdisplayList_addSegment(RSector* sector, GPUCachedSector* cached, SegmentClipped* edge, bool solid) {
+    PinedraGpu::segment(sector,cached,edge,solid);
+}
+void sprdisplayList_addFrame(const SpriteDrawFrame* f) {
+    PinedraGpu::billboard(*f);
+}
+void model_add(void* obj, JediModel* mesh, Vec3f pos, fixed16_16* transform, f32 light,
+               Vec2f floorOffset, Vec2f ceilOffset, u32) {
+    PinedraGpu::drawMesh(obj,mesh,pos,transform,int(light),floorOffset,ceilOffset);
+}
+}

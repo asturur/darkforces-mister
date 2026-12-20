@@ -1,5 +1,12 @@
+#ifdef TFE_PINEDRA_GPU
+#include "PinedraGpu.h"
+#include <arm_neon.h>
+#endif
 // The Force Engine classic renderer -> Pinedra SDL2 streaming texture.
 #include <SDL.h>
+#ifdef TFE_GPU_3D
+#include "PinedraVideo.h"
+#endif
 #include <TFE_RenderBackend/renderBackend.h>
 #include <TFE_Ui/ui.h>
 #include <vector>
@@ -16,25 +23,118 @@ std::vector<u8> indices;
 bool dirty;
 bool vsync;
 
-bool upload()
+bool upload(SDL_Texture* texture, const u8* src, u32 lines)
 {
     if (!dirty) return true;
     void* buffer;
     int pitch;
-    if (SDL_LockTexture(screen, nullptr, &buffer, &pitch) < 0) return false;
-    const u8* src = indices.data();
-    for (u32 y = 0; y < display.height; ++y) {
+    if (SDL_LockTexture(texture, nullptr, &buffer, &pitch) < 0) return false;
+    for (u32 y = 0; y < lines; ++y) {
         auto row = reinterpret_cast<u32*>(static_cast<u8*>(buffer) + y * pitch);
-        for (u32 x = 0; x < display.width; ++x) row[x] = palette[*src++];
+        // The little-endian Cortex-A9 can fetch four indices together.
+        // NEON has no indexed gather for a 256-entry RGBA palette.
+        u32 x = 0;
+        for (; x + 4 <= display.width; x += 4, src += 4) {
+            u32 packed;
+            memcpy(&packed, src, sizeof(packed));
+            row[x]     = palette[packed & 255];
+            row[x + 1] = palette[(packed >> 8) & 255];
+            row[x + 2] = palette[(packed >> 16) & 255];
+            row[x + 3] = palette[packed >> 24];
+        }
+        for (; x < display.width; ++x) row[x] = palette[*src++];
     }
-    SDL_UnlockTexture(screen);
+    SDL_UnlockTexture(texture);
     dirty = false;
     return true;
 }
 
+#ifdef TFE_PINEDRA_GPU
+// Keep a separate texture for a HUD confined to the bottom half. Partial
+// updates of the full texture trigger a costly copy in this driver.
+SDL_Texture* halfScreen;
+bool uploadedOverlay;
+bool uploadedHalf;
+bool uploadedEmpty;
+bool sameOverlay(const u8* pixels, const u8* previous)
+{
+    uint8x16_t a = vdupq_n_u8(0), b = a;
+    for (int i = 0; i < 640 * 400; i += 32) {
+        a = vorrq_u8(a, veorq_u8(vld1q_u8(pixels+i), vld1q_u8(previous+i)));
+        b = vorrq_u8(b, veorq_u8(vld1q_u8(pixels+i+16), vld1q_u8(previous+i+16)));
+    }
+    const auto bits = vreinterpretq_u64_u8(vorrq_u8(a,b));
+    return !(vgetq_lane_u64(bits,0) | vgetq_lane_u64(bits,1));
+}
+bool emptyHalf(const u8* pixels, int first)
+{
+    uint8x16_t a = vdupq_n_u8(0), b = a;
+    for (int i = first; i < first + 200 * 640; i += 32) {
+        a = vorrq_u8(a, vld1q_u8(pixels + i));
+        b = vorrq_u8(b, vld1q_u8(pixels + i + 16));
+    }
+    const auto bits = vreinterpretq_u64_u8(vorrq_u8(a, b));
+    return !(vgetq_lane_u64(bits, 0) | vgetq_lane_u64(bits, 1));
+}
+
+SDL_Rect canvas()
+{
+    const int h = int(output.height);
+    return {(int(output.width) - h*4/3)/2, 0, h*4/3, h};
+}
+
+bool drawOverlay()
+{
+    // Most frames now contain only GL geometry. Keep the CPU layer for
+    // messages, automap, menu overlays and unsupported surfaces.
+    if (!uploadedOverlay) dirty = true;
+    bool half = dirty ? emptyHalf(indices.data(),0) : uploadedHalf;
+    uploadedEmpty = dirty ? half && emptyHalf(indices.data(),640*200) : uploadedEmpty;
+    if (uploadedEmpty) {
+        uploadedOverlay = true;
+        uploadedHalf = true;
+        dirty = false;
+        return true;
+    }
+    if (half && !halfScreen) {
+        halfScreen = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, 640, 200);
+        if (!halfScreen) return false;
+        SDL_SetTextureScaleMode(halfScreen, SDL_ScaleModeNearest);
+    }
+    SDL_Texture* layer = half ? halfScreen : screen;
+    SDL_Rect dst = canvas();
+    if (half) { dst.h /= 2; dst.y = dst.h; }
+    SDL_SetTextureBlendMode(layer, SDL_BLENDMODE_BLEND);
+    const u32 saved = palette[0];
+    palette[0] = 0;
+    bool ok = upload(layer, indices.data() + (half ? 640*200 : 0), half ? 200 : 400);
+    palette[0] = saved;
+    uploadedOverlay = ok;
+    uploadedHalf = half;
+    return ok && SDL_RenderCopy(renderer, layer, nullptr, &dst) == 0;
+}
+#endif
+
 bool draw()
 {
-    return screen && upload() && SDL_RenderCopy(renderer, screen, nullptr, nullptr) == 0;
+#ifdef TFE_PINEDRA_GPU
+    if (!screen) return false;
+    if (PinedraGpu::render(renderer, palette)) {
+        if (!drawOverlay()) return false;
+        PinedraGpu::drawFlash(renderer);
+        return true;
+    }
+    if (uploadedOverlay) dirty = true;
+    uploadedOverlay = false;
+    SDL_SetTextureBlendMode(screen, SDL_BLENDMODE_NONE);
+#endif
+    if (!screen || !upload(screen, indices.data(), display.height)) return false;
+#ifdef TFE_GPU_3D
+    const SDL_Rect dst = canvas();
+    return SDL_RenderCopy(renderer, screen, nullptr, &dst) == 0;
+#else
+    return SDL_RenderCopy(renderer, screen, nullptr, nullptr) == 0;
+#endif
 }
 
 SDL_Texture* handle(u32 id)
@@ -64,6 +164,9 @@ bool init(const WindowState& state)
         SDL_Log("Classic framebuffer test failed: %s", SDL_GetError());
         return false;
     }
+#ifdef TFE_GPU_3D
+    PinedraVideo::init(renderer);
+#endif
     // The frontend positions its controls on a 1280-wide canvas.
     return TFE_Ui::init(window, renderer, state.width * 100 / 1280);
 }
@@ -71,6 +174,15 @@ bool init(const WindowState& state)
 void destroy()
 {
     TFE_Ui::shutdown();
+#ifdef TFE_GPU_3D
+    PinedraVideo::shutdown();
+#endif
+#ifdef TFE_PINEDRA_GPU
+    PinedraGpu::reset();
+    if (halfScreen) SDL_DestroyTexture(halfScreen);
+    halfScreen = nullptr;
+    uploadedOverlay = false;
+#endif
     if (screen) SDL_DestroyTexture(screen);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
@@ -84,6 +196,12 @@ bool createVirtualDisplay(const VirtualDisplayInfo& next)
     if (!texture) { SDL_Log("Framebuffer: %s", SDL_GetError()); return false; }
     SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE);
     SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest);
+#ifdef TFE_PINEDRA_GPU
+    PinedraGpu::reset();
+    if (halfScreen) SDL_DestroyTexture(halfScreen);
+    halfScreen = nullptr;
+    uploadedOverlay = false;
+#endif
     if (screen) SDL_DestroyTexture(screen);
     screen = texture;
     display = next;
@@ -95,6 +213,15 @@ bool createVirtualDisplay(const VirtualDisplayInfo& next)
 void updateVirtualDisplay(const void* data, size_t size)
 {
     if (!screen || !data || size != indices.size()) return;
+#ifdef TFE_PINEDRA_GPU
+    if (uploadedOverlay && !dirty && size == 640*400) {
+        const auto* pixels = static_cast<const u8*>(data);
+        // The normal GL path only needs to know whether any overlay pixels
+        // appeared. Avoid a full byte comparison with the previous frame.
+        if (uploadedEmpty ? (emptyHalf(pixels,0) && emptyHalf(pixels,640*200))
+                          : sameOverlay(pixels,indices.data())) return;
+    }
+#endif
     memcpy(indices.data(), data, size);
     dirty = true;
 }
@@ -102,6 +229,9 @@ void updateVirtualDisplay(const void* data, size_t size)
 void setPalette(const u32* colors)
 {
     if (!colors) return;
+#ifdef TFE_PINEDRA_GPU
+    if (uploadedOverlay && !memcmp(palette, colors, sizeof(palette))) return;
+#endif
     memcpy(palette, colors, sizeof(palette));
     dirty = true; // Fades can change the palette without a new frame.
 }
@@ -115,10 +245,26 @@ void clearWindow()
 
 void swap(bool blit)
 {
-    clearWindow();
+#ifdef TFE_GPU_3D
+    if (!blit || !PinedraGpu::drawingWorld())
+#endif
+        clearWindow();
     if (blit && screen && !draw()) SDL_Log("Frame: %s", SDL_GetError());
+#ifdef TFE_GPU_3D
+    if (blit && screen) PinedraVideo::drawReticle(renderer, output.width, output.height);
+#endif
     TFE_Ui::render();
+#ifdef TFE_GPU_3D
+    PinedraVideo::applyMsaa(renderer);
+#endif
     SDL_RenderPresent(renderer);
+#ifdef TFE_GPU_3D
+    int w = output.width, h = output.height;
+    if (PinedraVideo::applyMode(window, renderer, w, h)) {
+        output.width = w;
+        output.height = h;
+    }
+#endif
 }
 
 void captureScreenToMemory(u32* pixels)
@@ -144,7 +290,6 @@ bool getVsyncEnabled() { return vsync; }
 void enableVsync(bool value) { if (!SDL_RenderSetVSync(renderer, value)) vsync = value; }
 bool isWindowMinimized() { return false; }
 void resize(s32, s32) {}
-void enableFullscreen(bool) {}
 void updateSettings() {}
 bool getWidescreen() { return false; }
 bool getFrameBufferAsync() { return false; }
@@ -179,10 +324,6 @@ void getTextureDim(TextureGpu* texture, u32* w, u32* h)
 }
 
 // Desktop features outside the classic framebuffer path.
-void queueScreenshot(const char*) {}
-void startGifRecording(const char*, bool) {}
-void stopGifRecording() {}
-void setColorCorrection(bool, const ColorCorrection*, bool) {}
 void bindVirtualDisplay() {}
 void clearVirtualDisplay(f32*, bool) {}
 void unbindRenderTarget() {}
@@ -211,23 +352,3 @@ bool TextureGpu::update(const void* pixels, size_t bytes, s32, s32)
     return bytes >= m_width * m_height * 4 &&
         SDL_UpdateTexture(handle(m_gpuHandle), nullptr, pixels, m_width * 4) == 0;
 }
-
-// These are referenced by the upstream GPU renderer, never selected on MiSTer.
-namespace TFE_RenderBackend {
-void drawIndexedTriangles(u32, u32, u32) {}
-void drawLines(u32) {}
-void bindGlobalVAO() {}
-void bloomPostEnable(bool) {}
-void bindRenderTarget(RenderTargetHandle) {}
-void freeRenderTarget(RenderTargetHandle) {}
-void copyBackbufferToRenderTarget(RenderTargetHandle) {}
-void getRenderTargetDim(RenderTargetHandle, u32* w, u32* h) { *w = *h = 0; }
-RenderTargetHandle createRenderTarget(u32, u32, bool) { return nullptr; }
-const TextureGpu* getRenderTargetTexture(RenderTargetHandle) { return nullptr; }
-const TextureGpu* getPaletteTexture() { return nullptr; }
-TextureGpu* createTextureArray(u32, u32, u32, u32, u32) { return nullptr; }
-}
-void TextureGpu::bind(u32) const {}
-void TextureGpu::setFilter(MagFilter, MinFilter, bool) const {}
-void TextureGpu::clearSlots(u32, u32) {}
-void TextureGpu::clear(u32) {}
