@@ -12,6 +12,10 @@ Press a button first so MiSTer assigns your pad a player number. Button names fo
 | The Force Engine options | Select or R3 | Alt+F1 |
 | PDA | L3 | F1 |
 
+**Primary fire** uses R2 (RT) or the left mouse button. **Secondary fire** uses L2 (LT) or the right mouse button. Try the Imperial Repeater (weapon 5) for a three-shot burst. The Bryar pistol and E-11 rifle have no separate alternate shot.
+
+Open **Select → Input → Input Mapping** to see both fire actions at the top. Use **X/Y** to scroll through the rows, or drag the scrollbar with the right stick and R3. Expand **Controller Options** or **Mouse Options** for sensitivity and axis settings. To add the DOS secondary fire key, select the empty third slot beside **Secondary Fire** and press **Z**. To clear a binding, select its slot and repeat the same input.
+
 **Move the right stick to point and press R3 to left-click.** Hold R3 while moving the stick to drag a slider. The pointer starts in the centre of the TFE menu and stays visible when you switch between mouse and stick. This works in the TFE menus, pause screen, agent selection, briefing and PDA. In gameplay the right stick aims and R3 still opens options.
 
 **Start → A** opens Configuration from pause. Use the D-pad or left stick to move, **A** to choose and **B** to go back. In pause and options, **X** moves up and **Y** moves down. In options, **L1** goes to the sidebar and **R1** enters the current settings panel. Choose **Input** for bindings or **Graphics** for the renderer. The first launch adds the new shortcuts only to unassigned buttons.

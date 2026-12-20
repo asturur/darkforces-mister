@@ -1593,7 +1593,7 @@ index 68a6504b0213b554cc738c1e2356ee34144dc985..97498284b247baa28cc68bee803b5874
  endif()
  
 diff --git a/TheForceEngine/TFE_FrontEndUI/frontEndUi.cpp b/TheForceEngine/TFE_FrontEndUI/frontEndUi.cpp
-index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be06428676301 100644
+index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..bb94d1e5e1896b91a240dfcb58f8ffe991f28a68 100644
 --- a/TheForceEngine/TFE_FrontEndUI/frontEndUi.cpp
 +++ b/TheForceEngine/TFE_FrontEndUI/frontEndUi.cpp
 @@ -1,4 +1,7 @@
@@ -1614,7 +1614,19 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  #include <TFE_Ui/markdown.h>
  #include <TFE_System/tfeMessage.h>
  #include <TFE_System/utf8.h>
-@@ -682,6 +688,7 @@ namespace TFE_FrontEndUI
+@@ -257,9 +263,11 @@ namespace TFE_FrontEndUI
+ 	};
+ 
+ 	static InputConfig* s_inputConfig = nullptr;
++#ifndef TFE_PINEDRA
+ 	static bool s_controllerWinOpen = true;
+ 	static bool s_mouseWinOpen = true;
+ 	static bool s_inputMappingOpen = true;
++#endif
+ 
+ 	// Mod Support
+ 	static char s_selectedModCmd[TFE_MAX_PATH] = "";
+@@ -682,6 +690,7 @@ namespace TFE_FrontEndUI
  			ImGui::End();
  			ImGui::PopFont();
  
@@ -1622,7 +1634,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  			if (s_appState == APP_STATE_SET_DEFAULTS)
  			{
  				DisplayInfo displayInfo;
-@@ -735,6 +742,7 @@ namespace TFE_FrontEndUI
+@@ -735,6 +744,7 @@ namespace TFE_FrontEndUI
  				ImGui::PopFont();
  			}
  			else
@@ -1630,7 +1642,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  			{
  				s32 menuHeight = (textHeight + 24) * s_menuItemCount + 4;
  
-@@ -837,8 +845,21 @@ namespace TFE_FrontEndUI
+@@ -837,8 +847,21 @@ namespace TFE_FrontEndUI
  
  			ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
  			ImGui::SetNextWindowSize(ImVec2(c_menuWidth * s_uiScale, f32(h)));
@@ -1652,7 +1664,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  			ImVec2 sideBarButtonSize(144*s_uiScale, 24*s_uiScale);
  			ImGui::PushFont(s_dialogFont);
  			if (ImGui::Button("About", sideBarButtonSize))
-@@ -853,12 +874,14 @@ namespace TFE_FrontEndUI
+@@ -853,12 +876,14 @@ namespace TFE_FrontEndUI
  				TFE_Settings::writeToDisk();
  				inputMapping_serialize();
  			}
@@ -1667,7 +1679,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  			if (ImGui::Button("Save", sideBarButtonSize))
  			{
  				s_configTab = CONFIG_SAVE;
-@@ -916,12 +939,14 @@ namespace TFE_FrontEndUI
+@@ -916,12 +941,14 @@ namespace TFE_FrontEndUI
  				TFE_Settings::writeToDisk();
  				inputMapping_serialize();
  			}
@@ -1682,7 +1694,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  			ImGui::Separator();
  			if (ImGui::Button("Return", sideBarButtonSize))
  			{
-@@ -943,6 +968,10 @@ namespace TFE_FrontEndUI
+@@ -943,6 +970,10 @@ namespace TFE_FrontEndUI
  				inputMapping_serialize();
  				s_selectedModCmd[0] = 0;
  			}
@@ -1693,10 +1705,14 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  			ImGui::PopFont();
  
  			ImGui::End();
-@@ -954,6 +983,10 @@ namespace TFE_FrontEndUI
+@@ -954,6 +985,14 @@ namespace TFE_FrontEndUI
  				tabWidth = s32(414*s_uiScale);
  			}
  
++#ifdef TFE_PINEDRA
++			if (s_configTab == CONFIG_INPUT)
++				tabWidth = std::min(int(w - 160*s_uiScale), 560);
++#endif
 +#ifdef TFE_GPU_3D
 +			if (s_configTab == CONFIG_GRAPHICS || s_configTab == CONFIG_HUD)
 +				tabWidth = std::min(int(w - 160*s_uiScale), 488);
@@ -1704,7 +1720,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  			// Avoid annoying scrollbars...
  			if (s_configTab == CONFIG_SAVE || s_configTab == CONFIG_LOAD)
  			{
-@@ -963,7 +996,14 @@ namespace TFE_FrontEndUI
+@@ -963,7 +1002,14 @@ namespace TFE_FrontEndUI
  			ImGui::SetNextWindowPos(ImVec2(160.0f*s_uiScale, 0.0f));
  			if (s_configTab != CONFIG_A11Y) { ImGui::SetNextWindowSize(ImVec2(f32(tabWidth), f32(h))); }
  			ImGui::SetNextWindowBgAlpha(0.95f);
@@ -1719,7 +1735,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  
  			ImGui::PushFont(s_dialogFont);
  			ImGui::LabelText("##ConfigLabel", "%s", c_configLabels[s_configTab]);
-@@ -978,9 +1018,11 @@ namespace TFE_FrontEndUI
+@@ -978,9 +1024,11 @@ namespace TFE_FrontEndUI
  			case CONFIG_GAME:
  				configGame();
  				break;
@@ -1731,7 +1747,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  			case CONFIG_SAVE:
  				configSave();
  				break;
-@@ -1008,9 +1050,11 @@ namespace TFE_FrontEndUI
+@@ -1008,9 +1056,11 @@ namespace TFE_FrontEndUI
  			case CONFIG_A11Y:
  				configA11y(tabWidth, h);
  				break;
@@ -1743,7 +1759,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  			};
  			renderBackground(forceTextureUpdate);
  
-@@ -1485,6 +1529,7 @@ namespace TFE_FrontEndUI
+@@ -1485,6 +1535,7 @@ namespace TFE_FrontEndUI
  	}
  
  	// Expose the function to toggle enhancements.
@@ -1751,7 +1767,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  	bool toggleEnhancements()
  	{
  		if (enhanceGOBExists())
-@@ -1501,7 +1546,6 @@ namespace TFE_FrontEndUI
+@@ -1501,7 +1552,6 @@ namespace TFE_FrontEndUI
  		}
  		return false;
  	}
@@ -1759,7 +1775,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  	bool configEnhancements()
  	{
  		s32 browseWinOpen = -1;
-@@ -1607,6 +1651,7 @@ namespace TFE_FrontEndUI
+@@ -1607,6 +1657,7 @@ namespace TFE_FrontEndUI
  
  		return forceTextureUpdate;
  	}
@@ -1767,7 +1783,272 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  
  	///////////////////////////////////////////////////////////////////////////////
  	// Save / Load UI
-@@ -2798,18 +2843,22 @@ namespace TFE_FrontEndUI
+@@ -2501,14 +2552,54 @@ namespace TFE_FrontEndUI
+ 		}
+ 	}
+ 
++#ifdef TFE_PINEDRA
++	// Menu actions can have a keyboard shortcut and two gamepad shortcuts.
++	static constexpr u32 c_bindingSlots = 3;
++	static const char* s_bindingName = "";
++#else
++	static constexpr u32 c_bindingSlots = 2;
++#endif
+ 	static s32 s_keyIndex = -1;
+ 	static s32 s_keySlot = -1;
+ 	static KeyModifier s_keyMod = KEYMOD_NONE;
+ 
+ 	void inputMapping(const char* name, InputAction action)
+ 	{
+-		u32 indices[2];
+-		u32 count = inputMapping_getBindingsForAction(action, indices, 2);
++		u32 indices[c_bindingSlots];
++		u32 count = inputMapping_getBindingsForAction(action, indices, c_bindingSlots);
++#ifdef TFE_PINEDRA
++		const f32 labelWidth = ImGui::CalcTextSize("Thermal Detonator").x + 16.0f;
++		const f32 gap = ImGui::GetStyle().ItemSpacing.x;
++		const f32 width = floorf((ImGui::GetContentRegionAvail().x - labelWidth - (c_bindingSlots - 1)*gap) / c_bindingSlots);
++		const f32 start = ImGui::GetCursorPosX() + labelWidth;
++		ImGui::AlignTextToFramePadding();
++		ImGui::TextUnformatted(name);
++		for (u32 slot = 0; slot < c_bindingSlots; ++slot)
++		{
++			char label[128] = "-";
++			if (slot < count)
++			{
++				InputBinding* binding = inputMapping_getBindingByIndex(indices[slot]);
++				if (binding->type == ITYPE_CONTROLLER_AXIS && binding->axis == AXIS_LEFT_TRIGGER)
++					strcpy(label, "L2 (LT)");
++				else if (binding->type == ITYPE_CONTROLLER_AXIS && binding->axis == AXIS_RIGHT_TRIGGER)
++					strcpy(label, "R2 (RT)");
++				else
++					getBindingString(binding, label);
++			}
++			const size_t len = strlen(label);
++			snprintf(label + len, sizeof(label) - len, "###bind%d_%u", int(action), slot);
++			ImGui::SameLine(start + slot*(width + gap));
++			if (ImGui::Button(label, ImVec2(width, 0.0f)))
++			{
++				s_keyIndex = s32(action);
++				s_keySlot = s32(slot);
++				s_bindingName = name;
++				s_keyMod = TFE_Input::getKeyModifierDown();
++				ImGui::OpenPopup("##ChangeBinding");
++			}
++		}
++#else
+ 
+ 		char inputName1[256] = "##Input1";
+ 		char inputName2[256] = "##Input2";
+@@ -2555,6 +2646,7 @@ namespace TFE_FrontEndUI
+ 			s_keyMod = TFE_Input::getKeyModifierDown();
+ 			ImGui::OpenPopup("##ChangeBinding");
+ 		}
++#endif
+ 	}
+ 
+ 	bool uiControlsEnabled()
+@@ -2564,12 +2656,18 @@ namespace TFE_FrontEndUI
+ 
+ 	void configInput()
+ 	{
++		s_inputConfig = inputMapping_get();
++#ifdef TFE_PINEDRA
++		// The default bitmap font stays at 13 px. Let the settings window scroll
++		// the actual widgets instead of positioning scaled, non-scrolling children.
++		const f32 inputScale = 1.0f;
++			if (ImGui::CollapsingHeader("Controller Options"))
++#else
++		const f32 inputScale = s_uiScale;
+ 		const u32 window_flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar;
+ 		f32 scroll = ImGui::GetScrollY();
+ 		f32 yNext = 45.0f;
+ 
+-		s_inputConfig = inputMapping_get();
+-
+ 		ImGui::SetNextWindowPos(ImVec2(165.0f*s_uiScale, yNext - scroll));
+ 		if (ImGui::Button("Reset To Defaults"))
+ 		{
+@@ -2589,6 +2687,7 @@ namespace TFE_FrontEndUI
+ 			ImGui::PopStyleVar();
+ 
+ 			if (s_controllerWinOpen)
++#endif
+ 			{
+ 				ImGui::Spacing();
+ 				bool controllerEnable = (s_inputConfig->controllerFlags & CFLAG_ENABLE) != 0;
+@@ -2602,20 +2701,20 @@ namespace TFE_FrontEndUI
+ 				ImGui::LabelText("##ConfigLabel", "Controller Axis");
+ 				ImGui::PopFont();
+ 
+-				ImGui::LabelText("##ConfigLabel", "Horizontal Turn"); ImGui::SameLine(175*s_uiScale);
+-				ImGui::SetNextItemWidth(196*s_uiScale);
++				ImGui::LabelText("##ConfigLabel", "Horizontal Turn"); ImGui::SameLine(175*inputScale);
++				ImGui::SetNextItemWidth(196*inputScale);
+ 				ImGui::Combo("##CtrlLookHorz", (s32*)&s_inputConfig->axis[AA_LOOK_HORZ], c_axisBinding, IM_ARRAYSIZE(c_axisBinding));
+ 
+-				ImGui::LabelText("##ConfigLabel", "Vertical Look"); ImGui::SameLine(175*s_uiScale);
+-				ImGui::SetNextItemWidth(196*s_uiScale);
++				ImGui::LabelText("##ConfigLabel", "Vertical Look"); ImGui::SameLine(175*inputScale);
++				ImGui::SetNextItemWidth(196*inputScale);
+ 				ImGui::Combo("##CtrlLookVert", (s32*)&s_inputConfig->axis[AA_LOOK_VERT], c_axisBinding, IM_ARRAYSIZE(c_axisBinding));
+ 
+-				ImGui::LabelText("##ConfigLabel", "Move"); ImGui::SameLine(175*s_uiScale);
+-				ImGui::SetNextItemWidth(196*s_uiScale);
++				ImGui::LabelText("##ConfigLabel", "Move"); ImGui::SameLine(175*inputScale);
++				ImGui::SetNextItemWidth(196*inputScale);
+ 				ImGui::Combo("##CtrlStrafe", (s32*)&s_inputConfig->axis[AA_STRAFE], c_axisBinding, IM_ARRAYSIZE(c_axisBinding));
+ 
+-				ImGui::LabelText("##ConfigLabel", "Strafe"); ImGui::SameLine(175*s_uiScale);
+-				ImGui::SetNextItemWidth(196*s_uiScale);
++				ImGui::LabelText("##ConfigLabel", "Strafe"); ImGui::SameLine(175*inputScale);
++				ImGui::SetNextItemWidth(196*inputScale);
+ 				ImGui::Combo("##CtrlMove", (s32*)&s_inputConfig->axis[AA_MOVE], c_axisBinding, IM_ARRAYSIZE(c_axisBinding));
+ 
+ 				ImGui::Separator();
+@@ -2625,27 +2724,27 @@ namespace TFE_FrontEndUI
+ 				ImGui::PopFont();
+ 
+ 				ImGui::LabelText("##ConfigLabel", "Left Stick");
+-				ImGui::SetNextItemWidth(196*s_uiScale);
+-				ImGui::SliderFloat("##LeftSensitivity", &s_inputConfig->ctrlSensitivity[0], 0.0f, 4.0f); ImGui::SameLine(220*s_uiScale);
+-				ImGui::SetNextItemWidth(64*s_uiScale);
++				ImGui::SetNextItemWidth(196*inputScale);
++				ImGui::SliderFloat("##LeftSensitivity", &s_inputConfig->ctrlSensitivity[0], 0.0f, 4.0f); ImGui::SameLine(220*inputScale);
++				ImGui::SetNextItemWidth(64*inputScale);
+ 				ImGui::InputFloat("##LeftSensitivityInput", &s_inputConfig->ctrlSensitivity[0]);
+ 
+ 				ImGui::LabelText("##ConfigLabel", "Right Stick");
+-				ImGui::SetNextItemWidth(196*s_uiScale);
+-				ImGui::SliderFloat("##RightSensitivity", &s_inputConfig->ctrlSensitivity[1], 0.0f, 4.0f); ImGui::SameLine(220*s_uiScale);
+-				ImGui::SetNextItemWidth(64*s_uiScale);
++				ImGui::SetNextItemWidth(196*inputScale);
++				ImGui::SliderFloat("##RightSensitivity", &s_inputConfig->ctrlSensitivity[1], 0.0f, 4.0f); ImGui::SameLine(220*inputScale);
++				ImGui::SetNextItemWidth(64*inputScale);
+ 				ImGui::InputFloat("##RightSensitivityInput", &s_inputConfig->ctrlSensitivity[1]);
+ 
+ 				ImGui::LabelText("##ConfigLabel", "Left Deadzone");
+-				ImGui::SetNextItemWidth(196 * s_uiScale);
+-				ImGui::SliderFloat("##LeftDeadzone", &s_inputConfig->ctrlDeadzone[0], 0.0f, 0.5f); ImGui::SameLine(220 * s_uiScale);
+-				ImGui::SetNextItemWidth(64 * s_uiScale);
++				ImGui::SetNextItemWidth(196 * inputScale);
++				ImGui::SliderFloat("##LeftDeadzone", &s_inputConfig->ctrlDeadzone[0], 0.0f, 0.5f); ImGui::SameLine(220 * inputScale);
++				ImGui::SetNextItemWidth(64 * inputScale);
+ 				ImGui::InputFloat("##LeftDeadzoneInput", &s_inputConfig->ctrlDeadzone[0]);
+ 
+ 				ImGui::LabelText("##ConfigLabel", "Right Deadzone");
+-				ImGui::SetNextItemWidth(196 * s_uiScale);
+-				ImGui::SliderFloat("##RightDeadzone", &s_inputConfig->ctrlDeadzone[1], 0.0f, 0.5f); ImGui::SameLine(220 * s_uiScale);
+-				ImGui::SetNextItemWidth(64 * s_uiScale);
++				ImGui::SetNextItemWidth(196 * inputScale);
++				ImGui::SliderFloat("##RightDeadzone", &s_inputConfig->ctrlDeadzone[1], 0.0f, 0.5f); ImGui::SameLine(220 * inputScale);
++				ImGui::SetNextItemWidth(64 * inputScale);
+ 				ImGui::InputFloat("##RightDeadzoneInput", &s_inputConfig->ctrlDeadzone[1]);
+ 
+ 				ImGui::Separator();
+@@ -2656,7 +2755,7 @@ namespace TFE_FrontEndUI
+ 
+ 				bool invertLeftHorz = (s_inputConfig->controllerFlags & CFLAG_INVERT_LEFT_HORZ) != 0;
+ 				bool invertLeftVert = (s_inputConfig->controllerFlags & CFLAG_INVERT_LEFT_VERT) != 0;
+-				ImGui::LabelText("##ConfigLabel", "Left Stick Invert: "); ImGui::SameLine(175*s_uiScale);
++				ImGui::LabelText("##ConfigLabel", "Left Stick Invert: "); ImGui::SameLine(175*inputScale);
+ 				ImGui::Checkbox("Horizontal##Left", &invertLeftHorz); ImGui::SameLine();
+ 				ImGui::Checkbox("Vertical##Left", &invertLeftVert);
+ 				if (invertLeftHorz) { s_inputConfig->controllerFlags |=  CFLAG_INVERT_LEFT_HORZ; }
+@@ -2666,7 +2765,7 @@ namespace TFE_FrontEndUI
+ 				
+ 				bool invertRightHorz = (s_inputConfig->controllerFlags & CFLAG_INVERT_RIGHT_HORZ) != 0;
+ 				bool invertRightVert = (s_inputConfig->controllerFlags & CFLAG_INVERT_RIGHT_VERT) != 0;
+-				ImGui::LabelText("##ConfigLabel", "Right Stick Invert: "); ImGui::SameLine(175*s_uiScale);
++				ImGui::LabelText("##ConfigLabel", "Right Stick Invert: "); ImGui::SameLine(175*inputScale);
+ 				ImGui::Checkbox("Horizontal##Right", &invertRightHorz); ImGui::SameLine();
+ 				ImGui::Checkbox("Vertical##Right", &invertRightVert);
+ 				if (invertRightHorz) { s_inputConfig->controllerFlags |=  CFLAG_INVERT_RIGHT_HORZ; }
+@@ -2674,12 +2773,11 @@ namespace TFE_FrontEndUI
+ 				if (invertRightVert) { s_inputConfig->controllerFlags |=  CFLAG_INVERT_RIGHT_VERT; }
+ 				                else { s_inputConfig->controllerFlags &= ~CFLAG_INVERT_RIGHT_VERT; }
+ 
+-				yNext += 480.0f*s_uiScale;
+-			}
+-			else
+-			{
+-				yNext += 29.0f*s_uiScale;
+ 			}
++#ifdef TFE_PINEDRA
++			if (ImGui::CollapsingHeader("Mouse Options"))
++#else
++			yNext += (s_controllerWinOpen ? 480.0f : 29.0f)*s_uiScale;
+ 		}
+ 		else
+ 		{
+@@ -2699,11 +2797,12 @@ namespace TFE_FrontEndUI
+ 			ImGui::PopStyleVar();
+ 
+ 			if (s_mouseWinOpen)
++#endif
+ 			{
+ 				ImGui::Spacing();
+ 
+-				ImGui::LabelText("##ConfigLabel", "Mouse Mode"); ImGui::SameLine(100*s_uiScale);
+-				ImGui::SetNextItemWidth(160*s_uiScale);
++				ImGui::LabelText("##ConfigLabel", "Mouse Mode"); ImGui::SameLine(100*inputScale);
++				ImGui::SetNextItemWidth(160*inputScale);
+ 				ImGui::Combo("##MouseMode", (s32*)&s_inputConfig->mouseMode, c_mouseMode, IM_ARRAYSIZE(c_mouseMode));
+ 
+ 				ImGui::Separator();
+@@ -2713,15 +2812,15 @@ namespace TFE_FrontEndUI
+ 				ImGui::PopFont();
+ 
+ 				ImGui::LabelText("##ConfigLabel", "Horizontal");
+-				ImGui::SetNextItemWidth(196*s_uiScale);
+-				ImGui::SliderFloat("##HorzSensitivity", &s_inputConfig->mouseSensitivity[0], 0.0f, 4.0f); ImGui::SameLine(220*s_uiScale);
+-				ImGui::SetNextItemWidth(64*s_uiScale);
++				ImGui::SetNextItemWidth(196*inputScale);
++				ImGui::SliderFloat("##HorzSensitivity", &s_inputConfig->mouseSensitivity[0], 0.0f, 4.0f); ImGui::SameLine(220*inputScale);
++				ImGui::SetNextItemWidth(64*inputScale);
+ 				ImGui::InputFloat("##HorzSensitivityInput", &s_inputConfig->mouseSensitivity[0]);
+ 
+ 				ImGui::LabelText("##ConfigLabel", "Vertical");
+-				ImGui::SetNextItemWidth(196*s_uiScale);
+-				ImGui::SliderFloat("##VertSensitivity", &s_inputConfig->mouseSensitivity[1], 0.0f, 4.0f); ImGui::SameLine(220*s_uiScale);
+-				ImGui::SetNextItemWidth(64*s_uiScale);
++				ImGui::SetNextItemWidth(196*inputScale);
++				ImGui::SliderFloat("##VertSensitivity", &s_inputConfig->mouseSensitivity[1], 0.0f, 4.0f); ImGui::SameLine(220*inputScale);
++				ImGui::SetNextItemWidth(64*inputScale);
+ 				ImGui::InputFloat("##VertSensitivityInput", &s_inputConfig->mouseSensitivity[1]);
+ 
+ 				ImGui::Separator();
+@@ -2739,12 +2838,17 @@ namespace TFE_FrontEndUI
+ 				if (invertVert) { s_inputConfig->mouseFlags |=  MFLAG_INVERT_VERT; }
+ 				           else { s_inputConfig->mouseFlags &= ~MFLAG_INVERT_VERT; }
+ 
+-				yNext += 250.0f*s_uiScale;
+ 			}
+-			else
++#ifdef TFE_PINEDRA
++			if (ImGui::CollapsingHeader("Input Mapping", ImGuiTreeNodeFlags_DefaultOpen))
+ 			{
+-				yNext += 29.0f*s_uiScale;
+-			}
++				ImGui::TextUnformatted("Select a slot, then press a key or button. Repeat to clear.");
++				ImGui::TextUnformatted("For Shift, Ctrl or Alt, hold it before selecting a slot.");
++				ImGui::Separator();
++				inputMapping("Primary Fire", IADF_PRIMARY_FIRE);
++				inputMapping("Secondary Fire", IADF_SECONDARY_FIRE);
++#else
++			yNext += (s_mouseWinOpen ? 250.0f : 29.0f)*s_uiScale;
+ 		}
+ 		else
+ 		{
+@@ -2771,6 +2875,7 @@ namespace TFE_FrontEndUI
+ 				ImGui::LabelText("##ConfigLabel", " Hold key modifier before the click");
+ 				ImGui::LabelText("##ConfigLabel", " Key modifiers: Shift, Ctrl, Alt");
+ 				ImGui::LabelText("##ConfigLabel", "Clear: Repeat binding");
++#endif
+ 
+ 				ImGui::Separator();
+ 
+@@ -2798,18 +2903,22 @@ namespace TFE_FrontEndUI
  				inputMapping("Headwave",          IADF_HEADWAVE_TOGGLE);
  				inputMapping("HUD Toggle",        IADF_HUD_TOGGLE);
  				inputMapping("Holster Weapon",    IADF_HOLSTER_WEAPON);
@@ -1790,7 +2071,40 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  				inputMapping("Playback Speedup",  IADF_DEMO_SPEEDUP);
  				inputMapping("Playback Slowdown", IADF_DEMO_SLOWDOWN);
  				
-@@ -2871,6 +2920,10 @@ namespace TFE_FrontEndUI
+@@ -2849,8 +2958,10 @@ namespace TFE_FrontEndUI
+ 				inputMapping("Crouch",            IADF_CROUCH);
+ 				inputMapping("Jump",              IADF_JUMP);
+ 				inputMapping("Use",               IADF_USE);
++#ifndef TFE_PINEDRA
+ 				inputMapping("Primary Fire",      IADF_PRIMARY_FIRE);
+ 				inputMapping("Secondary Fire",    IADF_SECONDARY_FIRE);
++#endif
+ 				inputMapping("Fists",             IADF_WEAPON_1);
+ 				inputMapping("Bryar Pistol",      IADF_WEAPON_2);
+ 				inputMapping("E-11 Blaster",      IADF_WEAPON_3);
+@@ -2862,23 +2973,39 @@ namespace TFE_FrontEndUI
+ 				inputMapping("Concussion Rifle",  IADF_WEAPON_9);
+ 				inputMapping("Assault Cannon",    IADF_WEAPON_10);
+ 								
+-				if (ImGui::BeginPopupModal("##ChangeBinding", NULL, ImGuiWindowFlags_AlwaysAutoResize))
++#ifdef TFE_PINEDRA
++				ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
++				constexpr auto popupFlags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar;
++#else
++				constexpr auto popupFlags = ImGuiWindowFlags_AlwaysAutoResize;
++#endif
++				if (ImGui::BeginPopupModal("##ChangeBinding", NULL, popupFlags))
+ 				{
+ 					s_bindingPopupOpen = true;
+ 
++#ifdef TFE_PINEDRA
++					ImGui::Text("%s  /  Slot %d", s_bindingName, s_keySlot + 1);
++					ImGui::Separator();
++					ImGui::TextUnformatted("Press a key, button or trigger, or move the wheel.");
++#else
+ 					ImGui::Text("Press a key, controller button or mouse button.");
++#endif
+ 					ImGui::Text("(To clear, repeat the current binding)");
  
  					KeyboardCode key = TFE_Input::getKeyPressed();
  					Button ctrlBtn = TFE_Input::getControllerButtonPressed();
@@ -1801,7 +2115,34 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  					MouseButton mouseBtn = TFE_Input::getMouseButtonPressed();
  					Axis ctrlAnalog = TFE_Input::getControllerAnalogDown();
  
-@@ -3028,6 +3081,34 @@ namespace TFE_FrontEndUI
+ 					s32 wdx, wdy;
+ 					TFE_Input::getMouseWheel(&wdx, &wdy);
+ 
+-					u32 indices[2];
+-					s32 count = (s32)inputMapping_getBindingsForAction(InputAction(s_keyIndex), indices, 2);
++					u32 indices[c_bindingSlots];
++					s32 count = (s32)inputMapping_getBindingsForAction(InputAction(s_keyIndex), indices, c_bindingSlots);
+ 
+ 					InputBinding* binding;
+ 					InputBinding newBinding;
+@@ -3016,6 +3143,11 @@ namespace TFE_FrontEndUI
+ 					s_bindingPopupOpen = false;
+ 				}
+ 			}
++#ifdef TFE_PINEDRA
++		ImGui::Separator();
++		if (ImGui::Button("Reset To Defaults"))
++			inputMapping_resetToDefaults();
++#else
+ 		}
+ 		else
+ 		{
+@@ -3024,10 +3156,39 @@ namespace TFE_FrontEndUI
+ 		ImGui::EndChild();
+ 		ImGui::PopStyleVar();
+ 		ImGui::SetCursorPosY(yNext + (s_inputMappingOpen ? inputMappingHeight : 29.0f*s_uiScale));
++#endif
+ 	}
  
  	void configGraphics()
  	{
@@ -1836,7 +2177,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  		TFE_Settings_Graphics* graphics = TFE_Settings::getGraphicsSettings();
  		TFE_Settings_Window* window = TFE_Settings::getWindowSettings();
  		TFE_Settings_Game* game = TFE_Settings::getGameSettings();
-@@ -3366,10 +3447,15 @@ namespace TFE_FrontEndUI
+@@ -3366,10 +3527,15 @@ namespace TFE_FrontEndUI
  
  		const ColorCorrection colorCorrection = { graphics->brightness, graphics->contrast, graphics->saturation, graphics->gamma };
  		TFE_RenderBackend::setColorCorrection(graphics->colorCorrection, &colorCorrection, bloomChanged);
@@ -1852,7 +2193,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  		TFE_Settings_Hud* hud = TFE_Settings::getHudSettings();
  		TFE_Settings_Window* window = TFE_Settings::getWindowSettings();
  
-@@ -3408,6 +3494,7 @@ namespace TFE_FrontEndUI
+@@ -3408,6 +3574,7 @@ namespace TFE_FrontEndUI
  		hud->pixelOffset[0] = clamp(hud->pixelOffset[0], -maxOffset, maxOffset);
  		hud->pixelOffset[1] = clamp(hud->pixelOffset[1], -maxOffset, maxOffset);
  		hud->pixelOffset[2] = clamp(hud->pixelOffset[2], -maxOffset, maxOffset);
@@ -1860,7 +2201,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  	}
  
  	// Uses a percentage slider (0 - 100%) to adjust a floating point value (0.0 - 1.0).
-@@ -3581,6 +3668,7 @@ namespace TFE_FrontEndUI
+@@ -3581,6 +3748,7 @@ namespace TFE_FrontEndUI
  			system->returnToModLoader = returnToModLoader;
  		}
  
@@ -1868,7 +2209,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  		f32 labelW = 140 * s_uiScale;
  		f32 valueW = 260 * s_uiScale - 10;
  		s32 framerate = (s32)system->gifRecordingFramerate;
-@@ -3615,7 +3703,7 @@ namespace TFE_FrontEndUI
+@@ -3615,7 +3783,7 @@ namespace TFE_FrontEndUI
  				TFE_System::logWrite(LOG_ERROR, "Settings", "Failed to open directory: '%s'", screenshotDir);
  			}
  		}
@@ -1877,7 +2218,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  		const char * resetMsg = "             Reset All Settings";
  
  		if (ImGui::Button("Reset All Settings"))
-@@ -4076,6 +4164,7 @@ namespace TFE_FrontEndUI
+@@ -4076,6 +4244,7 @@ namespace TFE_FrontEndUI
  		}
  	}
  
@@ -1885,7 +2226,7 @@ index 79b82d1aa4dcd687573ee4577f083eb43fa82cc6..2f1145cd24e72b34828b618b1d7be064
  	void setSettingsTemplate(SettingsTemplate temp)
  	{
  		DisplayInfo displayInfo;
-@@ -4196,6 +4285,7 @@ namespace TFE_FrontEndUI
+@@ -4196,6 +4365,7 @@ namespace TFE_FrontEndUI
  		TFE_Settings::writeToDisk();
  		inputMapping_serialize();
  	}
@@ -2018,7 +2359,7 @@ index 6104eba6fab8ba0d4e7a4ca7ebe6b6784afbc343..b71ffe1b2695c3eccbda21f09520a2f6
  	}
  
 diff --git a/TheForceEngine/TFE_Input/inputMapping.cpp b/TheForceEngine/TFE_Input/inputMapping.cpp
-index d1a47c6c09a4cd3ca03c916b0ad40c70bd0335f6..e352cfdd2680a80cd2f1d9359be4a5ceaa69ee31 100644
+index d1a47c6c09a4cd3ca03c916b0ad40c70bd0335f6..9ff099057c654d5ee85bfc51399e329bcd54e9a4 100644
 --- a/TheForceEngine/TFE_Input/inputMapping.cpp
 +++ b/TheForceEngine/TFE_Input/inputMapping.cpp
 @@ -18,7 +18,12 @@ namespace TFE_Input
@@ -2099,6 +2440,15 @@ index d1a47c6c09a4cd3ca03c916b0ad40c70bd0335f6..e352cfdd2680a80cd2f1d9359be4a5ce
  	}
  
  	void inputMapping_endFrame()
+@@ -558,7 +607,7 @@ namespace TFE_Input
+ 
+ 	void inputMapping_removeBinding(u32 index)
+ 	{
+-		for (u32 i = index; i < s_inputConfig.bindCount; i++)
++		for (u32 i = index; i + 1 < s_inputConfig.bindCount; i++)
+ 		{
+ 			s_inputConfig.binds[i] = s_inputConfig.binds[i + 1];
+ 		}
 diff --git a/TheForceEngine/TFE_Input/replay.cpp b/TheForceEngine/TFE_Input/replay.cpp
 index 9dbe5144f61190fcc01c3d5b587f02eb7c09f9c8..d6ae5b23454e6bfdb43a8ef5ad71a3626d278a92 100644
 --- a/TheForceEngine/TFE_Input/replay.cpp
