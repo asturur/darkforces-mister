@@ -24,6 +24,7 @@ bool drawWorld3D(RSector* sector);
 void begin(uint8_t* frame, int width, int height);
 void reset();
 bool setFlash(int health, int shield, int pickup);
+bool setFade(int brightness);
 void drawFlash(SDL_Renderer* renderer);
 bool glyph(const TextureData* texture, const TFE_Jedi::DrawRect* clip, int x, int y,
            int sx, int sy, const uint8_t* display);

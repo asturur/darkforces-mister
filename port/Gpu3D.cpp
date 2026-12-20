@@ -72,8 +72,7 @@ void ambient(int value) {
     s_scaledAmbient = (s_sectorAmbient>>1) + (s_sectorAmbient>>2) + (s_sectorAmbient>>3);
 }
 
-void emit(const Material& material, const Point* points, int n) {
-    Batch& batch = batchFor(material,n);
+void appendPolygon(Batch& batch, const Point* points, int n) {
     const unsigned base = batch.vertices.size();
     for (int i=0;i<n;++i) {
         const Point& p = points[i];
@@ -86,7 +85,45 @@ void emit(const Material& material, const Point* points, int n) {
             batch.indices.push_back(GLushort(base+i));
         }
     }
+}
+
+void emit(const Material& material, const Point* points, int n) {
+    appendPolygon(batchFor(material,n),points,n);
     triangles += n-2;
+}
+
+struct MaskGeometry {
+    std::vector<Batch> list;
+    unsigned used = 0, current = 0;
+    bool same(const MaskGeometry& other) const {
+        if (used!=other.used) return false;
+        for (unsigned i=0; i<used; ++i) {
+            const Batch& a=list[i];
+            const Batch& b=other.list[i];
+            if (!(a.material==b.material) || a.vertices.size()!=b.vertices.size() ||
+                a.indices.size()!=b.indices.size() ||
+                memcmp(a.vertices.data(),b.vertices.data(),a.vertices.size()*sizeof(Vertex)) ||
+                memcmp(a.indices.data(),b.indices.data(),a.indices.size()*sizeof(GLushort))) return false;
+        }
+        return true;
+    }
+};
+// Keep the geometry that produced the current glow until a new mask is
+// actually drawn. A paused or skipped frame must not overwrite that input.
+MaskGeometry maskBuffers[2];
+MaskGeometry *maskGeometry, *previousMask;
+struct MaskView {
+    Mat3 camera;
+    Vec3f position;
+    float focalX, focalY, spread, aspect;
+    unsigned palette;
+    GLint minFilter, magFilter;
+};
+MaskView previousView;
+
+void emitMask(const Material& material, const Point* points, int n) {
+    auto& g=*maskGeometry;
+    appendPolygon(batchFor(material,n,g.list,g.used,g.current),points,n);
 }
 
 // Fixed-function GL has one palette per texture. Break long surfaces only
@@ -141,6 +178,7 @@ bool polygon(Material material, const Point* points, int n, int light=0, bool fu
         if (n<3) return false;
         points=out;
     }
+    if (maskGeometry && material.layout!=Layout::Sky) emitMask(material,points,n);
     if (distanceBands && !full) {
         surface(material,points,n,light);
         return true;
@@ -324,6 +362,7 @@ void drawMesh(void* obj, JediModel* mesh, Vec3f pos, fixed16_16* transform, int 
             unsigned i = 0;
             while (i < frustum.planeCount && frustum_planeDist(&frustum.planes[i], &v) > 1.415f*size) ++i;
             if (i == frustum.planeCount) {
+                if (maskGeometry) emitMask(dot,q,4);
                 emit(dot, q, 4);
                 visible = true;
             } else {
@@ -391,6 +430,12 @@ bool drawWorld3D(RSector* sector) {
     if (!active) return false;
     triangles=0;
     skyTexture=nullptr;
+    const auto& g=*TFE_Settings::getGraphicsSettings();
+    maskGeometry=nullptr;
+    if (g.bloomEnabled && g.bloomStrength>0 && PinedraVideo::fixedGlow(s_colorMap)) {
+        maskGeometry=previousMask==&maskBuffers[0] ? &maskBuffers[1] : &maskBuffers[0];
+        maskGeometry->used=0;
+    }
     lightBreaks();
     pinedra_traverseScene(sector);
     if (skyTexture) {
@@ -405,18 +450,21 @@ bool drawWorld3D(RSector* sector) {
 namespace {
 void drawScene(const uint32_t* palette, bool emissive)
 {
+    const bool grouped=emissive && maskGeometry;
+    const auto& scene=grouped ? maskGeometry->list : batches;
+    const unsigned count=grouped ? maskGeometry->used : worldBatches;
     glDisable(GL_ALPHA_TEST);
     if (!emissive && skyTexture) {
         glDepthMask(GL_FALSE);
-        for (unsigned i=0;i<worldBatches;++i)
-            if (batches[i].material.layout==Layout::Sky) submit(batches[i],palette,emissive);
+        for (unsigned i=0;i<count;++i)
+            if (scene[i].material.layout==Layout::Sky) submit(scene[i],palette,emissive);
         glDepthMask(GL_TRUE);
     }
-    for (unsigned i=0;i<worldBatches;++i)
-        if (!batches[i].material.masked && batches[i].material.layout!=Layout::Sky) submit(batches[i],palette,emissive);
+    for (unsigned i=0;i<count;++i)
+        if (!scene[i].material.masked && scene[i].material.layout!=Layout::Sky) submit(scene[i],palette,emissive);
     glEnable(GL_ALPHA_TEST);
-    for (unsigned i=0;i<worldBatches;++i) {
-        const Batch& b=batches[i];
+    for (unsigned i=0;i<count;++i) {
+        const Batch& b=scene[i];
         if (!b.material.masked) continue;
         if (b.material.layout==Layout::Sign) {
             glEnable(GL_POLYGON_OFFSET_FILL);
@@ -459,6 +507,8 @@ struct Target {
 Target mask{0,0,256,128}, glow{0,0,128,64};
 bool unavailable;
 void releaseBloom() {
+    maskGeometry=previousMask=nullptr;
+    for (auto& g : maskBuffers) g=MaskGeometry{};
     mask.destroy();
     glow.destroy();
     unavailable = false;
@@ -514,6 +564,12 @@ void restoreWorldState() {
 }
 
 void drawBloomMask(const uint32_t* palette, float spread, int outputWidth, int outputHeight) {
+    // Frozen frames can also be presented after changing graphics options.
+    // Strength only affects the final composite. All other inputs must match.
+    const MaskView view{s_cameraMtx,s_cameraPos,s_cameraProj.m0.x,s_cameraProj.m1.y,
+                        spread,float(outputHeight)/outputWidth,paletteVersion,worldMin,worldMag};
+    if (maskGeometry && previousMask && !memcmp(&view,&previousView,sizeof(view)) &&
+        (maskGeometry==previousMask || maskGeometry->same(*previousMask))) return;
     mask.bind();
     glClearColor(0,0,0,1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -525,6 +581,8 @@ void drawBloomMask(const uint32_t* palette, float spread, int outputWidth, int o
     for (float x : {-dx,dx})
         for (float y : {-dy,dy})
             composite(mask, .25f, x, y);
+    previousView=view;
+    previousMask=maskGeometry;
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
     glViewport(0,0,outputWidth,outputHeight);
     restoreWorldState();

@@ -81,6 +81,10 @@ Try mipmapping alone to keep nearby surfaces pixelated. Both texture options app
 
 **Bloom** starts off. It uses TFE's indexed emissive range (palette entries 1–31), a small depth-tested scene pass, a filtered downsample and an additive blend before the HUD. Intensity sets the added light and spread adjusts the filter radius. The shader-free approximation can miss fine lights and costs extra GPU time. Leave it off for the most consistent 60 Hz output.
 
+The original light tables preserve the glowing colors. Bloom draws each clipped polygon before the main renderer splits it into distance bands, so all light levels share a glow texture. Custom light tables that remap those colors keep the per-band pass. The renderer reuses the filtered glow while geometry, materials, camera, projection, palette, filters and spread match. Moving objects and animated holograms still update the glow.
+
+Room lights change the sector brightness or wall offset. The first use of a texture at a new light level can upload another indexed copy. Subsequent visits reuse it until eviction. At the four-million-texel limit, the cache evicts the least recently used textures first.
+
 ### How the 3D path works
 
 The build compiles upstream `RClassic_GPU/rclassicGPU.cpp`, `frustum.cpp`, `sbuffer.cpp` and the traversal portion of `rsectorGPU.cpp`. The desktop camera rotates around both axes. The ARM walks portals, culls and clips segments, selects sprite frames and computes texture coordinates. `port/Gpu3D.cpp` consumes those visible segments and objects directly. It clips polygons against the current portal in world space, builds floor and ceiling triangles, and splits surfaces when their distance lighting changes. OpenGL receives world-space vertices, the view and projection matrices, and indexed batches. Depth testing and alpha testing handle occlusion. The driver performs part of the GL processing on ARM. The FPGA rasterizes textured triangles.
@@ -93,7 +97,7 @@ Holograms use the model’s vertex positions and the first polygon’s palette c
 
 The GPU draws HUD messages as transparent glyphs. Classic Float uses the software scaler. Press F10 to see a renderer name and check for a thin line underneath it.
 
-Pickups tint the screen blue, shield hits green and health hits red. The GPU blends one full-screen rectangle over the game and HUD before drawing the TFE interface. This avoids rebuilding texture palettes every time a flash changes strength. The GPU keeps the original effect priority and duration. Rounding can differ slightly from the original 6-bit palette. Software rendering and simultaneous brightness fades still use the palette path.
+Pickups tint the screen blue, shield hits green and health hits red. The GPU blends one full-screen rectangle over the game and HUD before drawing the TFE interface. A uniform brightness fade uses the same overlay in black. This avoids rebuilding texture palettes as the effect changes strength. The GPU keeps the original effect priority and duration. Rounding can differ slightly from the original 6-bit palette. Software rendering and fades that coincide with flashes still use the palette path.
 
 ### Hardware checks and limits
 
@@ -102,6 +106,14 @@ In Secret Base, look at the top and bottom of the doorway, center the view, walk
 With VSync enabled, the launcher keeps the game and Pinedra driver on CPU 0 and the high-priority SDL mixer on CPU 1. Set `PND_DRIVER_CORE` or `PND_AUDIO_CORE` before launch to override the defaults. This separates audio work from frame submission without an extra frame queue or an overclock.
 
 On a DE10-Nano in Secret Base, Pinedra's `framepace` counted 16 repeated refreshes out of 479 on CRT before the scheduling change. With the new placement and 48 kHz audio, it counted 1,079 new frames in 1,079 CRT refreshes while stationary and 1,798 in 1,798 HDMI refreshes during a 30-second test that included walking and turning. These samples cover the opening area only.
+
+At 960 × 720 with VSync off, 2× MSAA, mipmapping and bloom enabled (strength 0.77, spread 0.17), a DE10-Nano produced these short Secret Base measurements. Rates count new world frames. The walk uses the keyboard sequence described below. Movement timing varies a little between runs.
+
+| Scene | Frames per run | Before bloom changes | With bloom changes |
+|---|---:|---:|---:|
+| At spawn | 480 | 75.3 fps | 91.1 fps |
+| Walk and turn | 360 | 86.1 fps | 94.5 fps |
+| Rotating hologram and pulsing lights | 1,320 | 72.0 fps | 74.9 fps |
 
 An earlier uncapped build produced the following fresh world frames per second on a DE10-Nano in Secret Base. The samples use complete 120-frame intervals from the seven seconds before movement and from the walk and turn described below. HDMI used 720 stationary frames and CRT used 840. Each movement sample contained 480 frames. Display refresh was left at the standard profile settings. These are short rendering benchmarks. They do not measure unique frames shown on the monitor.
 

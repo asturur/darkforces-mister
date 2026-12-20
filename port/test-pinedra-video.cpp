@@ -6,6 +6,16 @@
 int main()
 {
     using namespace PinedraVideo;
+    uint8_t map[32*256] = {};
+    assert(!fixedGlow(nullptr) && !fixedGlow(map));
+    for (unsigned i=0; i<sizeof(map); ++i) map[i]=uint8_t(i);
+    map[256+32]=9; // Non-emissive indices can change with distance.
+    assert(fixedGlow(map));
+    map[31*256+31]=0;
+    assert(!fixedGlow(map));
+    map[31*256+31]=31;
+    map[1]=32;
+    assert(!fixedGlow(map));
     constexpr int expectedMax[] = {2,2,2,3,1,2,3};
     static_assert(modeCount == sizeof(expectedMax)/sizeof(int), "Test every HDMI mode");
     assert(checkedMode(-1) == defaultMode && checkedMode(modeCount) == defaultMode);
@@ -42,5 +52,5 @@ int main()
             if (requested > expectedMax[i]) assert(scale == expectedMax[i]);
         }
     }
-    puts("Pinedra projection, canvas, menu pointer and integer HUD scales verified");
+    puts("Pinedra bloom colormaps, projection, canvas, menu pointer and integer HUD scales verified");
 }

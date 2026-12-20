@@ -74,6 +74,8 @@ struct Texture {
     GLuint id;
     unsigned paletteVersion;
     std::vector<uint8_t> snapshot;
+    int size;
+    unsigned lastUse;
 };
 unsigned batchCount, quadCount, currentBatch;
 std::vector<Batch> batches;
@@ -146,29 +148,59 @@ void updateWorldFilters(bool linear, bool mipmaps) {
 }
 #endif
 
+// Light animations revisit the same small set of texture/colormap pairs.
+// A hint is never authoritative: erasing a texture can move the others.
+unsigned textureClock;
+unsigned textureHints[1024];
+unsigned& textureHint(const Material& m) {
+    uintptr_t key = (uintptr_t(m.image)>>2) ^ (uintptr_t(m.cell)>>2) ^ (uintptr_t(m.light)>>8);
+#ifdef TFE_GPU_3D
+    if (m.emissive) key ^= 0x251;
+#endif
+    return textureHints[((key*2654435761u) >> 22) & 1023];
+}
+
+void evictTexture(Texture& t) {
+    glDeleteTextures(1,&t.id);
+    texels-=t.size;
+    if (&t!=&textures.back()) std::swap(t,textures.back());
+    textures.pop_back();
+}
+
 void bindMaterial(const Material& m, const uint32_t* palette) {
     const bool screen = m.layout == Layout::Weapon || m.layout == Layout::Hud || m.layout == Layout::Glyph;
     const bool hud = m.layout == Layout::Hud;
     const int w = screen ? padded(m.w) : m.w;
     const int h = screen ? padded(m.h) : m.h;
     const int n = w*h;
-    // The HUD is composed into two persistent, mutable indexed buffers.
-    for (auto it = textures.begin(); it != textures.end(); ++it) {
-        if (!(it->material == m)) continue;
-        if (!hud || !memcmp(it->snapshot.data(), m.image, m.w*m.h)) {
-            glBindTexture(GL_TEXTURE_2D,it->id);
-            if (it->paletteVersion != paletteVersion) {
+    ++textureClock;
+    unsigned& hint = textureHint(m);
+    if (hint>=textures.size() || !(textures[hint].material==m)) {
+        hint=0;
+        while (hint<textures.size() && !(textures[hint].material==m)) ++hint;
+    }
+    if (hint<textures.size()) {
+        auto& t=textures[hint];
+        // The HUD is composed into two persistent, mutable indexed buffers.
+        if (!hud || !memcmp(t.snapshot.data(), m.image, m.w*m.h)) {
+            t.lastUse=textureClock;
+            glBindTexture(GL_TEXTURE_2D,t.id);
+            if (t.paletteVersion != paletteVersion) {
                 setTable(m,palette);
-                it->paletteVersion = paletteVersion;
+                t.paletteVersion = paletteVersion;
             }
             return;
         }
-        glDeleteTextures(1, &it->id);
-        textures.erase(it);
-        texels -= n;
-        break;
+        evictTexture(t);
     }
-    if (texels + n > 4194304) clearCache();
+    // Keep hot light levels resident when a new one crosses the old budget.
+    // Unsigned ages also work across a clock wrap.
+    while (texels+n>4194304 && !textures.empty()) {
+        auto oldest=std::max_element(textures.begin(),textures.end(),[](const Texture& a,const Texture& b) {
+            return textureClock-a.lastUse < textureClock-b.lastUse;
+        });
+        evictTexture(*oldest);
+    }
     const auto* pixels = m.image;
     if (m.cell || screen) {
         static std::vector<uint8_t> indices;
@@ -205,28 +237,30 @@ void bindMaterial(const Material& m, const uint32_t* palette) {
     setTable(m,palette);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_COLOR_INDEX8_EXT, rows ? w : h, rows ? h : w,
                  0, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, pixels);
-    textures.push_back({m, id, paletteVersion, {}});
+    hint=textures.size();
+    textures.push_back({m, id, paletteVersion, {}, n, textureClock});
     if (hud) textures.back().snapshot.assign(m.image,m.image + m.w*m.h);
     texels += n;
 }
 
 // Yamagi GL1 also batches indexed triangle fans. Keep interleaved vertices
 // for Pinedra and split a material before the 16-bit indices wrap.
-Batch& batchFor(const Material& m, unsigned count) {
+Batch& batchFor(const Material& m, unsigned count, std::vector<Batch>& list = batches,
+                unsigned& used = batchCount, unsigned& current = currentBatch) {
     auto fits = [&](const Batch& b) {
         return b.material == m && b.vertices.size() + count <= 65536;
     };
-    if (batchCount && fits(batches[currentBatch])) return batches[currentBatch];
-    currentBatch = 0;
-    while (currentBatch < batchCount && !fits(batches[currentBatch])) ++currentBatch;
-    if (currentBatch == batchCount) {
-        if (batchCount == batches.size()) batches.emplace_back();
-        auto& batch = batches[batchCount++];
+    if (used && fits(list[current])) return list[current];
+    current = 0;
+    while (current < used && !fits(list[current])) ++current;
+    if (current == used) {
+        if (used == list.size()) list.emplace_back();
+        auto& batch = list[used++];
         batch.material = m;
         batch.vertices.clear();
         batch.indices.clear();
     }
-    return batches[currentBatch];
+    return list[current];
 }
 
 // Depth order for the 2D layer and the legacy column renderer.
@@ -282,6 +316,15 @@ bool setFlash(int health, int shield, int pickup) {
     else if (shield) flash.g = 255;
     else flash.b = 255;
     flash.a = ((1 + (level & 63)) * 255 + 32) / 64;
+    return true;
+}
+
+// A uniform 16.16 brightness fade can use the same overlay as a flash.
+// The scene, bloom and HUD all dim together, with one rounding to 8 bits.
+bool setFade(int brightness) {
+    if (!active) return false;
+    const int level = std::max(0, std::min(65536, brightness));
+    flash = {0, 0, 0, Uint8(255 - ((level * 255 + 32768) >> 16))};
     return true;
 }
 

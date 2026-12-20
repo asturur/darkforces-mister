@@ -1,9 +1,21 @@
 #pragma once
+#include <stdint.h>
 
 struct SDL_Renderer;
 struct SDL_Window;
 
 namespace PinedraVideo {
+// Original level colormaps leave the emissive range untouched. The glow
+// pass can use the unsplit polygon and one texture for every light level.
+// Keep the original per-band pass for custom maps that relight those colors.
+inline bool fixedGlow(const uint8_t* map) {
+    if (!map) return false;
+    for (int row=0; row<32; ++row)
+        for (int i=1; i<32; ++i)
+            if (map[256*row+i]!=i) return false;
+    return true;
+}
+
 struct Mode { int width, height; const char* label; };
 constexpr Mode modes[] = {
     {640,480,"640 x 480"}, {720,540,"720 x 540"}, {800,600,"800 x 600"}, {960,720,"960 x 720"},
