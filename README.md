@@ -12,7 +12,7 @@ Press a button first so MiSTer assigns your pad a player number. Button names fo
 | The Force Engine options | Select or R3 | Alt+F1 |
 | PDA | L3 | F1 |
 
-**Move the right stick to point and press R3 to left-click.** Hold R3 while moving the stick to drag a slider. This works in the TFE menus, pause screen, agent selection, briefing and PDA. In gameplay the right stick aims and R3 still opens options.
+**Move the right stick to point and press R3 to left-click.** Hold R3 while moving the stick to drag a slider. The pointer starts in the centre of the TFE menu and stays visible when you switch between mouse and stick. This works in the TFE menus, pause screen, agent selection, briefing and PDA. In gameplay the right stick aims and R3 still opens options.
 
 **Start → A** opens Configuration from pause. Use the D-pad or left stick to move, **A** to choose and **B** to go back. In pause and options, **X** moves up and **Y** moves down. In options, **L1** goes to the sidebar and **R1** enters the current settings panel. Choose **Input** for bindings or **Graphics** for the renderer. The first launch adds the new shortcuts only to unassigned buttons.
 
@@ -83,6 +83,8 @@ The build compiles upstream `RClassic_GPU/rclassicGPU.cpp`, `frustum.cpp`, `sbuf
 
 The GPU builds share the NEON overlay clear and scan, indexed texture cache, sprite decoder and HUD and weapon drawing. The renderer reuses polygon scratch space during portal traversal. The driver sampling profiler remains available with `TFE_PINEDRA_PROFILE=ON`. The timing, compiler and memory optimizations apply to both GPU packages.
 
+Holograms use the model’s vertex positions and the first polygon’s palette colour. Each vertex becomes a small camera-facing square with depth testing, portal clipping and full brightness. The squares contribute to bloom when enabled. The rotating green projection at the end of Secret Base is a useful check.
+
 ### Messages and screen flashes
 
 The GPU draws HUD messages as transparent glyphs. Classic Float uses the software scaler. Press F10 to see a renderer name and check for a thin line underneath it.
@@ -104,7 +106,7 @@ An earlier uncapped build produced the following fresh world frames per second o
 | HDMI, 800 × 600 | 132.4 fps | 131.4 fps |
 | CRT profile, 640 × 480 | 132.2 fps | 132.6 fps |
 
-This is an experimental translation of shader effects. The sky uses the first visible sky texture for a camera-centered cylinder. Animated or unusual sector combinations, overlapping portals, transparent signs and masked walls need further testing. Models use per-face palette lighting. Smooth vertex lighting, point-only holograms, true-color effects and the desktop post-processing stack are absent. The map and text still use the indexed CPU overlay, where index zero is transparent. Use F10 to compare a difficult scene with Classic Float.
+This is an experimental translation of shader effects. The sky uses the first visible sky texture for a camera-centered cylinder. Animated or unusual sector combinations, overlapping portals, transparent signs and masked walls need further testing. Models use per-face palette lighting. Smooth vertex lighting, true-color effects and the desktop post-processing stack are absent. The map and text still use the indexed CPU overlay, where index zero is transparent. Use F10 to compare a difficult scene with Classic Float.
 
 ## Archived GPU experiment using Float visibility
 

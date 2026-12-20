@@ -28,7 +28,7 @@ extern "C" void glWindowOriginPND(GLenum origin);
 
 namespace PinedraGpu {
 namespace {
-enum class Layout { World, Weapon, Hud, Sign, Sky, Glyph };
+enum class Layout { World, Weapon, Hud, Sign, Sky, Glyph, Hologram };
 
 int padded(int n) {
     int p = 1;
@@ -111,7 +111,8 @@ void setTable(const Material& m, const uint32_t* palette) {
 #ifdef TFE_GPU_3D
     // TFE's indexed getMaterialColor() makes palette entries 1..31 glow.
     // Black fragments still write depth and occlude more distant lights.
-    if (m.emissive) {
+    // The entire hologram is emissive, including colours outside 1..31.
+    if (m.emissive && m.layout != Layout::Hologram) {
         colors[0] = 0xff000000;
         std::fill(colors + 32, colors + 256, 0xff000000);
     }

@@ -1,4 +1,5 @@
 #include "PinedraVideo.h"
+#include "PinedraPointer.h"
 #include <cassert>
 #include <cstdio>
 
@@ -11,6 +12,21 @@ int main()
     for (int i = 0; i < modeCount; ++i) {
         const auto& m = modes[i];
         const int w = m.width, h = m.height;
+        using PinedraPad::Pointer;
+        Pointer cursor;
+        cursor.begin(Pointer::Frontend, w, h);
+        assert(cursor.active && cursor.x == w/2 && cursor.y == h/2);
+        cursor.update(.75f, 0, 1.f/60, w, h);
+        assert(cursor.moved && cursor.x > w/2 && !cursor.pressed);
+        const float lastX = cursor.x;
+        cursor.begin(Pointer::Frontend, w, h);
+        assert(cursor.x == lastX && !cursor.moved);
+        cursor.click(true);
+        assert(cursor.pressed && cursor.down);
+        cursor.begin(Pointer::Native, w, h);
+        assert(!cursor.active && !cursor.pressed && !cursor.down);
+        cursor.begin(Pointer::Off, w, h);
+        assert(!cursor.active);
         assert(checkedMode(i) == i);
         const int other = alternateMode(i);
         assert(other >= 0 && other < modeCount && (other >= wideStart) != (i >= wideStart));
@@ -26,5 +42,5 @@ int main()
             if (requested > expectedMax[i]) assert(scale == expectedMax[i]);
         }
     }
-    puts("Pinedra projection, 4:3 canvas and integer HUD scales verified");
+    puts("Pinedra projection, canvas, menu pointer and integer HUD scales verified");
 }

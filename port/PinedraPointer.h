@@ -19,7 +19,8 @@ struct Pointer {
             target = next;
             x = width * .5f;
             y = height * .5f;
-            active = pressed = down = false;
+            active = next == Frontend;
+            pressed = down = false;
         }
     }
 

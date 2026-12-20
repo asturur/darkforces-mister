@@ -3930,7 +3930,7 @@ index b1095aa06030a1b14213d141950a532c29c9419a..2501f6353d1e140533c0a261c27a9af1
  
  /////////////////////////////////////////////////////////////////////////////////////////////////////////
 diff --git a/TheForceEngine/main.cpp b/TheForceEngine/main.cpp
-index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..15f963776010565d78edda7e5f508c15064524fa 100644
+index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..e5b60180c8850a12f0171eeeb8074f057b8d2b6f 100644
 --- a/TheForceEngine/main.cpp
 +++ b/TheForceEngine/main.cpp
 @@ -1,5 +1,12 @@
@@ -4143,7 +4143,7 @@ index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..15f963776010565d78edda7e5f508c15
  		SDL_Event event;
  		while (SDL_PollEvent(&event)) { handleEvent(event); }
  
-@@ -699,6 +794,33 @@ int main(int argc, char* argv[])
+@@ -699,6 +794,35 @@ int main(int argc, char* argv[])
  			continue;
  		}
  
@@ -4159,8 +4159,10 @@ index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..15f963776010565d78edda7e5f508c15
 +			cursor.nativeInput = true;
 +			setMousePos((int)cursor.x, (int)cursor.y);
 +		}
-+		io.MouseDrawCursor = frontend && cursor.active;
-+		if (io.MouseDrawCursor) io.AddMousePosEvent(cursor.x, cursor.y);
++		// Pinedra has no OS pointer. Keep ImGui's software cursor visible
++		// when a real mouse takes over from the stick, too.
++		io.MouseDrawCursor = frontend;
++		if (frontend && cursor.active) io.AddMousePosEvent(cursor.x, cursor.y);
 +		if (frontend && cursor.pressed && !imguiClick)
 +		{
 +			io.AddMouseButtonEvent(0, true);
@@ -4177,7 +4179,7 @@ index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..15f963776010565d78edda7e5f508c15
  		// Can we save?
  		TFE_FrontEndUI::setCanSave(s_curGame ? s_curGame->canSave() : false);
  
-@@ -805,6 +927,13 @@ int main(int argc, char* argv[])
+@@ -805,6 +929,13 @@ int main(int argc, char* argv[])
  			}
  
  			bool toggleSystemMenu = systemMenuKeyCombo();
@@ -4191,7 +4193,7 @@ index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..15f963776010565d78edda7e5f508c15
  			if (TFE_FrontEndUI::isConfigMenuOpen() && (toggleSystemMenu || TFE_Input::keyPressed(KEY_ESCAPE)))
  			{
  				// "Eat" the escape key so it doesn't also open the Escape menu.
-@@ -840,6 +969,7 @@ int main(int argc, char* argv[])
+@@ -840,6 +971,7 @@ int main(int argc, char* argv[])
  			}
  		}
  
@@ -4199,7 +4201,7 @@ index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..15f963776010565d78edda7e5f508c15
  		// Take screenshot handler
  		if (inputMapping_getActionState(IADF_SCREENSHOT) == STATE_PRESSED)
  		{
-@@ -880,7 +1010,7 @@ int main(int argc, char* argv[])
+@@ -880,7 +1012,7 @@ int main(int argc, char* argv[])
  				_recording = false;
  			}
  		}
@@ -4208,7 +4210,7 @@ index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..15f963776010565d78edda7e5f508c15
  		const bool isConsoleOpen = TFE_FrontEndUI::isConsoleOpen();
  		bool endInputFrame = true;
  		if (s_curState == APP_STATE_EDITOR)
-@@ -992,7 +1122,9 @@ int main(int argc, char* argv[])
+@@ -992,7 +1124,9 @@ int main(int argc, char* argv[])
  	}
  	s_soundPaused = false;
  	game_destroy();
@@ -4218,7 +4220,7 @@ index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..15f963776010565d78edda7e5f508c15
  	inputMapping_shutdown();
  
  	// Cleanup
-@@ -1003,7 +1135,9 @@ int main(int argc, char* argv[])
+@@ -1003,7 +1137,9 @@ int main(int argc, char* argv[])
  	TFE_Palette::freeAll();
  	TFE_RenderBackend::updateSettings();
  	TFE_Settings::shutdown();
@@ -4228,7 +4230,7 @@ index e3441ffa31f55602c413dbfc8ef14d3d7e755db4..15f963776010565d78edda7e5f508c15
  	TFE_RenderBackend::destroy();
  	TFE_SaveSystem::destroy();
  	TFE_ForceScript::destroy();
-@@ -1082,4 +1216,4 @@ void parseOption(const char* name, const std::vector<const char*>& values, bool
+@@ -1082,4 +1218,4 @@ void parseOption(const char* name, const std::vector<const char*>& values, bool
  			TFE_Settings::getTempSettings()->exit_after_replay = true;
  		}
  	}

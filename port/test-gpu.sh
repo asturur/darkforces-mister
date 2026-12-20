@@ -18,7 +18,7 @@ ninja=build/$variant/build.ninja
 unzip -tq "$zip"
 unzip -p "$zip" darkforces/darkforces-mister | cmp "$bin" -
 if [[ $variant == gpu-3d ]]; then
-    "${CXX:-c++}" -std=c++14 port/test-pinedra-video.cpp -o build/test-pinedra-video
+    "${CXX:-c++}" -std=c++14 -I"$src" port/test-pinedra-video.cpp -o build/test-pinedra-video
     build/test-pinedra-video
     unzip -p "$zip" darkforces/UI_Images/ReticleAtlas.png | cmp "$src/UI_Images/ReticleAtlas.png" -
     grep -Eq '^build .*/PinedraVideo[.]cpp[.]o:' "$ninja"

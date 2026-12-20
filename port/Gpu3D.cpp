@@ -20,7 +20,7 @@
 namespace TFE_Jedi {
 extern Mat3 s_cameraMtx;
 extern Mat4 s_cameraProj;
-extern Vec3f s_cameraPos, s_cameraDir;
+extern Vec3f s_cameraPos, s_cameraDir, s_cameraRight;
 void pinedra_traverseScene(RSector* sector);
 }
 
@@ -303,6 +303,36 @@ void drawMesh(void* obj, JediModel* mesh, Vec3f pos, fixed16_16* transform, int 
         for (int i=0;i<256;++i) entries[i]=u8(i);
         return entries;
     }();
+    if (mesh->flags & MFLAG_DRAW_VERTICES) {
+        // TFE's hologram shader expands each vertex along camera right and
+        // world up. Scale by view depth to keep each dot the same screen size.
+        if (!mesh->polygons || mesh->polygonCount < 1) return;
+        const float t = (mesh->polygons[0].color + .5f) / 256.f;
+        const Material dot{colors.data(), nullptr, 256, 1, nullptr, false, Layout::Hologram};
+        const Frustum& frustum = *frustum_getBack();
+        bool visible = false;
+        for (const Vec3f& v : verts) {
+            const float size = depth(v) * (.5f / 200.f);
+            if (size <= 0) continue;
+            const float x = s_cameraRight.x * size, z = s_cameraRight.z * size;
+            const Point q[] = {
+                {{v.x-x, v.y-size, v.z-z}, .5f, t}, {{v.x+x, v.y-size, v.z+z}, .5f, t},
+                {{v.x+x, v.y+size, v.z+z}, .5f, t}, {{v.x-x, v.y+size, v.z-z}, .5f, t}
+            };
+            // Most dots fit entirely inside the portal. Bound the square by
+            // its half diagonal and only clip quads near a plane.
+            unsigned i = 0;
+            while (i < frustum.planeCount && frustum_planeDist(&frustum.planes[i], &v) > 1.415f*size) ++i;
+            if (i == frustum.planeCount) {
+                emit(dot, q, 4);
+                visible = true;
+            } else {
+                visible |= polygon(dot, q, 4, 0, true);
+            }
+        }
+        if (visible) target(obj);
+        return;
+    }
     ambient(light);
     const unsigned before=modelFaces;
     for (int i=0;i<mesh->polygonCount;++i) {
