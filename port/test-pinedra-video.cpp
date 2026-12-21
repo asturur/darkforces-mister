@@ -3,6 +3,7 @@
 #include "PinedraLights.h"
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 
 static void testLights()
 {
@@ -17,6 +18,10 @@ static void testLights()
     assert(std::abs(attenuation(.5f)-.45f)<1e-6f);
     assert(falloff(3,5,15)==0 && falloff(10,5,15)==.5f && falloff(20,5,15)==1);
     for (const auto& p : profiles) {
+        const bool lamp=!std::strcmp(p.name,"REDLIT.WAX") || !std::strcmp(p.name,"ICEILIT2.WAX") ||
+                        !std::strcmp(p.name,"TALLIT1.WAX") || !std::strcmp(p.name,"LIT1.WAX") ||
+                        !std::strcmp(p.name,"LIT2.WAX");
+        assert(p.emits(0) && p.emits(1)==!lamp);
         assert(p.radius>p.inner && p.inner>=0 && p.amp>0 && p.amp<=1);
         assert(texel(p,tile/2,tile/2)!=0xff000000u);
         // Keep bilinear samples at the edge from picking up adjacent lights.

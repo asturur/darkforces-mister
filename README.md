@@ -72,7 +72,7 @@ With **Pinedra 3D** selected, use **A** to toggle each option on CRT or HDMI. Cl
 | 2x MSAA | On when available | Smooths polygon edges. The driver determines the sample count. |
 | Bilinear filtering | Off | Blends neighbouring texture pixels for smoother close-ups. |
 | Mipmapping | Off | Uses smaller texture levels in the distance to reduce shimmer. |
-| Dynamic lighting | Off | Casts coloured light on opaque walls, floors and ceilings. Works independently of bloom. |
+| Dynamic lighting | Off | Casts coloured light on opaque walls, floors and ceilings. Shooting out a lamp removes its light, including after loading a save. Works independently of bloom. |
 | Sprite & weapon lighting | Off | Nearby lights tint sprites and the weapon. Fullbright colours stay unchanged. |
 | Smooth distance lighting | Off | Blends original colormap rows with distance. Works independently of dynamic lighting. |
 | Texture-aware lighting | Off | Multiplies coloured light by the original surface texture. Dark materials reflect less light. |

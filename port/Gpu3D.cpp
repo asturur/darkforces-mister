@@ -330,6 +330,7 @@ void collectLights(bool enabled) {
             auto asset=lightProfiles.find(obj->ptr);
             if (asset==lightProfiles.end()) continue;
             const auto& p=profiles[asset->second];
+            if (!p.emits(obj->anim)) continue;
             const Vec3f pos={fixed16ToFloat(obj->posWS.x),fixed16ToFloat(obj->posWS.y)+p.offsetY,
                              fixed16ToFloat(obj->posWS.z)};
             if (depth(pos)<-p.radius) continue;
@@ -337,14 +338,14 @@ void collectLights(bool enabled) {
             const float dist2=x*x+y*y+z*z;
             if (dist2>=range*range) continue;
             float intensity=std::min(1.f,(range*range-dist2)/(range*range-fadeStart*fadeStart));
-            if (p.explosion && obj->type==OBJ_TYPE_SPRITE) {
+            if (p.source==Source::Explosion && obj->type==OBJ_TYPE_SPRITE) {
                 const auto* anim=WAX_AnimPtr(obj->wax,obj->anim&31);
                 if (anim && anim->frameCount>0)
                     intensity*=std::max(0.f,1.f-float(obj->frame)/anim->frameCount);
             }
             if (intensity<=0) continue;
             // Keep short-lived moving lights competitive with large static lamps.
-            const float weight=(p.explosion || (obj->entityFlags&ETFLAG_PROJECTILE)) ? 4.f : 1.f;
+            const float weight=(p.source==Source::Explosion || (obj->entityFlags&ETFLAG_PROJECTILE)) ? 4.f : 1.f;
             const float score=weight*intensity*p.amp*p.radius*p.radius/(16+dist2);
             unsigned k=lightCount;
             while (k && score>lights[k-1].score) {

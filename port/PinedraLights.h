@@ -7,11 +7,18 @@
 // Definitions/lights.txt has only vertical offsets and uses decay=1 throughout.
 // Bake the profiles into the 3D build so the game needs no new data files.
 namespace PinedraLights {
+enum class Source { Steady, Lamp, Explosion };
 struct Profile {
     const char* name;
     float offsetY, inner, radius, amp;
     float center[3], edge[3];
-    bool explosion = false;
+    Source source = Source::Steady;
+
+    // Dark Forces scenery reuses the lamp WAX for its wreck (ANIM_DEAD
+    // maps to animation 1). The working animation can have several frames.
+    bool emits(int animation) const {
+        return source != Source::Lamp || animation != 1;
+    }
 };
 constexpr Profile profiles[] = {
     {"IENERGY.FME", -2.0f, 0.0f, 5.0f, 1.0f, {0.25f,0.25f,1.0f}, {0.25f,0.25f,1.0f}},
@@ -27,11 +34,11 @@ constexpr Profile profiles[] = {
     {"IDET.FME", -0.5f, 0.0f, 1.75f, 0.6f, {1.0f,0.0f,0.0f}, {1.0f,0.0f,0.0f}},
     {"IDPLANS.WAX", 0.0f, 2.0f, 10.0f, 1.0f, {1.0f,0.0f,0.0f}, {1.0f,0.5f,0.0f}},
     {"INAVA.WAX", 0.0f, 2.0f, 10.0f, 1.0f, {0.0f,0.0f,1.0f}, {0.0f,0.5f,1.0f}},
-    {"REDLIT.WAX", 2.0f, 0.0f, 15.0f, 1.0f, {1.0f,0.0f,0.0f}, {1.0f,0.0f,0.0f}},
-    {"ICEILIT2.WAX", 0.03f, 0.0f, 10.0f, 1.0f, {1.0f,1.0f,1.0f}, {1.0f,1.0f,1.0f}},
-    {"TALLIT1.WAX", -11.0f, 0.0f, 20.0f, 1.0f, {1.0f,1.0f,1.0f}, {0.0f,1.0f,1.0f}},
-    {"LIT1.WAX", -4.0f, 0.0f, 10.0f, 1.0f, {1.0f,1.0f,1.0f}, {0.5f,1.0f,1.0f}},
-    {"LIT2.WAX", -4.0f, 0.0f, 10.0f, 1.0f, {1.0f,1.0f,1.0f}, {0.5f,1.0f,1.0f}},
+    {"REDLIT.WAX", 2.0f, 0.0f, 15.0f, 1.0f, {1.0f,0.0f,0.0f}, {1.0f,0.0f,0.0f}, Source::Lamp},
+    {"ICEILIT2.WAX", 0.03f, 0.0f, 10.0f, 1.0f, {1.0f,1.0f,1.0f}, {1.0f,1.0f,1.0f}, Source::Lamp},
+    {"TALLIT1.WAX", -11.0f, 0.0f, 20.0f, 1.0f, {1.0f,1.0f,1.0f}, {0.0f,1.0f,1.0f}, Source::Lamp},
+    {"LIT1.WAX", -4.0f, 0.0f, 10.0f, 1.0f, {1.0f,1.0f,1.0f}, {0.5f,1.0f,1.0f}, Source::Lamp},
+    {"LIT2.WAX", -4.0f, 0.0f, 10.0f, 1.0f, {1.0f,1.0f,1.0f}, {0.5f,1.0f,1.0f}, Source::Lamp},
     {"SMALITE1.FME", -2.0f, 0.0f, 5.0f, 0.1f, {1.0f,1.0f,1.0f}, {0.5f,1.0f,1.0f}},
     {"SMALITE2.FME", -2.0f, 0.0f, 5.0f, 0.1f, {1.0f,1.0f,1.0f}, {0.5f,1.0f,1.0f}},
     {"DEATH.3DO", 0.0f, 5.0f, 15.0f, 1.0f, {0.1f,1.0f,0.1f}, {0.1f,1.0f,0.1f}},
@@ -45,16 +52,16 @@ constexpr Profile profiles[] = {
     {"WDT3MSL.WAX", 0,0,9,1, {1,.5f,.1f}, {1,.1f,0}},
     {"WIDBALL.WAX", 0,0,9,1, {.2f,1,.2f}, {0,.8f,0}},
     {"BOBABALL.WAX", 0,0,9,1, {1,.4f,0}, {1,0,0}},
-    {"BULLEXP.WAX", 0,0,8,1, {1,.6f,.2f}, {1,.04f,0}, true},
-    {"EXPTINY.WAX", 0,0,8,1, {1,.45f,.2f}, {1,.05f,0}, true},
-    {"CONCEXP.WAX", 0,2,18,1, {.7f,.8f,1}, {.2f,.4f,1}, true},
-    {"DETEXP.WAX", 0,2,19,1, {1,.8f,.3f}, {1,.15f,0}, true},
-    {"EMISEXP.WAX", 0,1,10,1, {.3f,1,.3f}, {0,1,0}, true},
-    {"GENEXP.WAX", 0,2,18,1, {1,.8f,.3f}, {1,.15f,0}, true},
-    {"MINEEXP.WAX", 0,2,18,1, {1,.8f,.3f}, {1,.15f,0}, true},
-    {"MISSEXP.WAX", 0,2,20,1, {1,.8f,.3f}, {1,.15f,0}, true},
-    {"MORTEXP.WAX", 0,2,18,1, {1,.8f,.3f}, {1,.15f,0}, true},
-    {"PLASEXP.WAX", 0,1,14,1, {.6f,.8f,1}, {.2f,.3f,1}, true},
+    {"BULLEXP.WAX", 0,0,8,1, {1,.6f,.2f}, {1,.04f,0}, Source::Explosion},
+    {"EXPTINY.WAX", 0,0,8,1, {1,.45f,.2f}, {1,.05f,0}, Source::Explosion},
+    {"CONCEXP.WAX", 0,2,18,1, {.7f,.8f,1}, {.2f,.4f,1}, Source::Explosion},
+    {"DETEXP.WAX", 0,2,19,1, {1,.8f,.3f}, {1,.15f,0}, Source::Explosion},
+    {"EMISEXP.WAX", 0,1,10,1, {.3f,1,.3f}, {0,1,0}, Source::Explosion},
+    {"GENEXP.WAX", 0,2,18,1, {1,.8f,.3f}, {1,.15f,0}, Source::Explosion},
+    {"MINEEXP.WAX", 0,2,18,1, {1,.8f,.3f}, {1,.15f,0}, Source::Explosion},
+    {"MISSEXP.WAX", 0,2,20,1, {1,.8f,.3f}, {1,.15f,0}, Source::Explosion},
+    {"MORTEXP.WAX", 0,2,18,1, {1,.8f,.3f}, {1,.15f,0}, Source::Explosion},
+    {"PLASEXP.WAX", 0,1,14,1, {.6f,.8f,1}, {.2f,.3f,1}, Source::Explosion},
 };
 constexpr int profileCount=sizeof(profiles)/sizeof(Profile);
 constexpr int tile=32, columns=8, side=columns*tile;
