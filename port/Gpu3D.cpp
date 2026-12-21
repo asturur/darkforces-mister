@@ -122,6 +122,15 @@ Light lights[maxLights];
 unsigned lightCount;
 std::vector<uint16_t> sectorLights;
 Batch illumination;
+// For material-aware lights the first UV set addresses the light atlas,
+// the second addresses the original surface, including its world offset.
+struct LitSurface {
+    Material material;
+    unsigned first, count;
+};
+bool lightMaterials;
+std::vector<std::array<float,2>> surfaceUV;
+std::vector<LitSurface> litSurfaces;
 GLuint lightAtlas;
 std::vector<Batch> actorBatches;
 unsigned actorCount, actorCurrent;
@@ -205,6 +214,8 @@ void collectLights(bool enabled) {
     lightCount=0;
     illumination.vertices.clear();
     illumination.indices.clear();
+    surfaceUV.clear();
+    litSurfaces.clear();
     if (!enabled || lightProfiles.empty()) return;
     sectorLights.assign(s_levelState.sectorCount,0);
     constexpr float range=96, fadeStart=72;
@@ -257,7 +268,7 @@ void collectLights(bool enabled) {
 // Project the cross section of each light sphere onto the visible surface.
 // Intersect it with the portal-clipped polygon before rasterization so a
 // small light on a long wall costs only the pixels near the source.
-void projectLights(const RSector& sector,const Point* polygon,int n,bool flat) {
+void projectLights(const Material& material,const RSector& sector,const Point* polygon,int n,bool flat) {
     if (unsigned(sector.index)>=sectorLights.size()) return;
     unsigned bits=sectorLights[sector.index];
     if (!bits) return;
@@ -298,12 +309,19 @@ void projectLights(const RSector& sector,const Point* polygon,int n,bool flat) {
         }
         if (count<3 || illumination.vertices.size()+count>65536) continue;
         const float strength=light.intensity*attenuation(falloff(h,p.inner,p.radius));
-        const unsigned value=unsigned(125*strength+.5f);
+        // A mid-grey surface should reflect roughly the untextured intensity.
+        const unsigned value=unsigned((lightMaterials ? 250 : 125)*strength+.5f);
         if (!value) continue;
         const float s=(light.profile%columns+.5f)/columns;
         const float t=(light.profile/columns+.5f)/columns;
         const float scale=(tile-2)/(2.f*side*radius);
         const unsigned first=illumination.vertices.size();
+        if (lightMaterials) {
+            if (litSurfaces.empty() || !(litSurfaces.back().material==material))
+                litSurfaces.push_back({material,unsigned(illumination.indices.size()),0});
+            litSurfaces.back().count+=3*(count-2);
+            for (int i=0;i<count;++i) surfaceUV.push_back({in[i].s,in[i].t});
+        }
         appendPolygon(illumination,in,count);
         for (unsigned i=first;i<illumination.vertices.size();++i) {
             Vertex& a=illumination.vertices[i];
@@ -315,7 +333,7 @@ void projectLights(const RSector& sector,const Point* polygon,int n,bool flat) {
     }
 }
 
-void drawLights() {
+void drawLights(const uint32_t* palette) {
     if (illumination.indices.empty()) return;
     if (!lightAtlas) {
         std::vector<uint32_t> pixels(side*side,0xff000000u);
@@ -342,7 +360,26 @@ void drawLights() {
     glColorPointer(4,GL_UNSIGNED_BYTE,sizeof(Vertex),&a.color);
     glVertexPointer(4,GL_FLOAT,sizeof(Vertex),&a.x);
     glTexCoordPointer(2,GL_FLOAT,sizeof(Vertex),&a.s);
-    glDrawElements(GL_TRIANGLES,int(illumination.indices.size()),GL_UNSIGNED_SHORT,illumination.indices.data());
+    if (litSurfaces.empty()) {
+        glDrawElements(GL_TRIANGLES,int(illumination.indices.size()),GL_UNSIGNED_SHORT,illumination.indices.data());
+    } else {
+        glActiveTexture(GL_TEXTURE1);
+        glClientActiveTexture(GL_TEXTURE1);
+        glEnable(GL_TEXTURE_2D);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        glTexCoordPointer(2,GL_FLOAT,sizeof(surfaceUV[0]),surfaceUV.data());
+        glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+        for (const auto& range : litSurfaces) {
+            Material m=range.material;
+            m.reflectance=true;
+            bindMaterial(m,palette);
+            glDrawElements(GL_TRIANGLES,range.count,GL_UNSIGNED_SHORT,illumination.indices.data()+range.first);
+        }
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+        glDisable(GL_TEXTURE_2D);
+        glClientActiveTexture(GL_TEXTURE0);
+        glActiveTexture(GL_TEXTURE0);
+    }
     glDisable(GL_POLYGON_OFFSET_FILL);
     glDepthFunc(GL_LESS);
     glDepthMask(GL_TRUE);
@@ -484,7 +521,7 @@ bool polygon(Material material, const Point* points, int n, int light=0, bool fu
         appendPolygon(batch,points,n);
         for (auto i=first;i<batch.vertices.size();++i) batch.vertices[i].color=tint;
     }
-    if (lightCount && receiver && !material.masked) projectLights(*receiver,points,n,horizontal);
+    if (lightCount && receiver && !material.masked) projectLights(material,*receiver,points,n,horizontal);
     if (maskGeometry && material.layout!=Layout::Sky) emitMask(material,points,n);
     if (distanceBands && !full) {
         surface(material,points,n,light);
@@ -748,6 +785,7 @@ bool drawWorld3D(RSector* sector) {
     collectLights(g.dynamicLighting);
     actorCount=0;
     lightActors=lightCount && g.lightActors;
+    lightMaterials=lightCount && g.lightMaterials;
     weaponTint=actorTint(sector,s_cameraPos,nullptr);
     lightBreaks(g.smoothLighting);
     pinedra_traverseScene(sector);
@@ -956,7 +994,7 @@ bool render(SDL_Renderer* renderer, const uint32_t* palette) {
     glClearColor(0,0,0,1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     drawScene(palette, false);
-    if (graphics.dynamicLighting) drawLights();
+    if (graphics.dynamicLighting) drawLights(palette);
     const bool actors=graphics.dynamicLighting && graphics.lightActors;
     if (actors) for (unsigned i=0;i<actorCount;++i)
         reflectLight(actorBatches[i],palette,actorBatches[i].vertices.data());

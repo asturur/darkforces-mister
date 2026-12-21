@@ -75,6 +75,7 @@ With **Pinedra 3D** selected, use **A** to toggle each option on CRT or HDMI. Cl
 | Dynamic lighting | Off | Casts coloured light on opaque walls, floors and ceilings. Works independently of bloom. |
 | Sprite & weapon lighting | Off | Nearby lights tint sprites and the weapon. Fullbright colours stay unchanged. |
 | Smooth distance lighting | Off | Blends original colormap rows with distance. Works independently of dynamic lighting. |
+| Texture-aware lighting | Off | Multiplies coloured light by the original surface texture. Dark materials reflect less light. |
 
 Try mipmapping alone to keep nearby surfaces pixelated. Both texture options apply to opaque world surfaces, textured models and the sky. Sprites, cutouts, signs, weapons, HUD, crosshair and menus keep their original sampling.
 
@@ -88,7 +89,9 @@ Sprite and weapon lighting measured 72.6 FPS off and 70.9 FPS on. This view had 
 
 Smooth distance lighting gave 69.6 FPS alone and 66.7 with sprite and weapon lighting, versus 72.6 with both off. The average cost across paired combinations was 7.6%.
 
-**Dynamic lighting** is experimental. This branch adapts the [21 light profiles from TFE's true colour renderer](https://github.com/TheForceEngine/TheForceEngine/blob/92cbdc3ec6ca75c90fed231c1ed50264b08dcc58/TheForceEngine/Definitions/lights.txt) and adds 19 projectile and explosion profiles. The renderer follows live objects, selects up to 12 lights and checks up to 16 connected sectors per light. It projects the light through open doorways and draws the affected surfaces in one additive pass. Try switching it on and off in front of the Secret Base hologram.
+Texture-aware lighting measured 68.8 FPS alone versus 73.4 with the three effects off. Across eight combinations the average cost was 3.7%. All three together reached 66.3 FPS.
+
+**Dynamic lighting** is experimental. This branch adapts the [21 light profiles from TFE's true colour renderer](https://github.com/TheForceEngine/TheForceEngine/blob/92cbdc3ec6ca75c90fed231c1ed50264b08dcc58/TheForceEngine/Definitions/lights.txt) and adds 19 projectile and explosion profiles. The renderer follows live objects, selects up to 12 lights and checks up to 16 connected sectors per light. It projects the light through open doorways and draws the affected surfaces with additive blending. Texture-aware lighting groups those draws by material. Try switching it on and off in front of the Secret Base hologram.
 
 The fixed-function pass approximates the shader's falloff with a texture atlas. Opaque world surfaces receive light. Sprite and weapon lighting is optional. Masked walls and 3D models do not receive it. Lights can bleed around corners and cast no shadows. No extra data files are needed.
 

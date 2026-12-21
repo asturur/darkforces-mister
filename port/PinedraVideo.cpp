@@ -197,6 +197,7 @@ void settings()
         if (g.dynamicLighting) {
             ImGui::Indent();
             ImGui::Checkbox("Sprite & weapon lighting  [Low]", &g.lightActors);
+            ImGui::Checkbox("Texture-aware lighting  [Low]", &g.lightMaterials);
             ImGui::Unindent();
         }
         ImGui::Checkbox("Bloom", &g.bloomEnabled);
