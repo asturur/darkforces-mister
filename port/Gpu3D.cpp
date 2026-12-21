@@ -3,6 +3,8 @@
 // transform, perspective division, near clipping, depth and texturing.
 #define GL_GLEXT_PROTOTYPES 1
 #include "PinedraGL.h"
+#include "PinedraLights.h"
+#include <TFE_Jedi/Level/levelData.h>
 #include <TFE_DarkForces/darkForcesMain.h>
 #include <TFE_Jedi/Renderer/jediRenderer.h>
 #include <TFE_Jedi/Renderer/rcommon.h>
@@ -16,6 +18,8 @@
 #include <TFE_Asset/modelAsset_jedi.h>
 #include <TFE_Jedi/Level/level.h>
 #include <cmath>
+#include <strings.h>
+#include <unordered_map>
 
 namespace TFE_Jedi {
 extern Mat3 s_cameraMtx;
@@ -85,6 +89,218 @@ void appendPolygon(Batch& batch, const Point* points, int n) {
             batch.indices.push_back(GLushort(base+i));
         }
     }
+}
+
+using namespace PinedraLights;
+std::unordered_map<const void*,int> lightProfiles;
+}
+
+void registerLightAsset(const void* asset,const char* name) {
+    for (int i=0;i<profileCount;++i) {
+        if (!strcasecmp(name,profiles[i].name)) {
+            lightProfiles[asset]=i;
+            return;
+        }
+    }
+}
+
+void releaseLightAsset(const void* asset) {
+    lightProfiles.erase(asset);
+}
+
+namespace {
+struct Light {
+    Vec3f pos;
+    RSector* sector;
+    int profile;
+    float intensity, score;
+};
+constexpr unsigned maxLights=12, maxLightSectors=16;
+static_assert(maxLights<=16,"Each sector uses one 16-bit light mask");
+Light lights[maxLights];
+unsigned lightCount;
+std::vector<uint16_t> sectorLights;
+Batch illumination;
+GLuint lightAtlas;
+
+// Adapted from true_color_renderer lighting_traversePortals. Only cross
+// actual open adjoins touched by the light sphere. Each sector is visited
+// once per light, even when several portals lead to the same room.
+void propagate(unsigned index) {
+    const auto& light=lights[index];
+    const auto& pos=light.pos;
+    const float radius=profiles[light.profile].radius;
+    const uint16_t bit=uint16_t(1u<<index);
+    const RSector* queue[maxLightSectors]={light.sector};
+    sectorLights[light.sector->index] |= bit;
+    unsigned count=1;
+    for (unsigned i=0;i<count && count<maxLightSectors;++i) {
+        const auto* sector=queue[i];
+        for (int k=0;k<sector->wallCount;++k) {
+            const RWall& w=sector->walls[k];
+            const RSector* next=w.nextSector;
+            if (!next || unsigned(next->index)>=sectorLights.size() || (sectorLights[next->index]&bit)) continue;
+            const float top=fixed16ToFloat(std::max(sector->ceilingHeight,next->ceilingHeight))-pos.y;
+            const float bottom=fixed16ToFloat(std::min(sector->floorHeight,next->floorHeight))-pos.y;
+            if (!reaches(fixed16ToFloat(w.w0->x)-pos.x,fixed16ToFloat(w.w0->z)-pos.z,
+                         fixed16ToFloat(w.w1->x)-pos.x,fixed16ToFloat(w.w1->z)-pos.z,top,bottom,radius)) continue;
+            sectorLights[next->index] |= bit;
+            queue[count++]=next;
+            if (count==maxLightSectors) break;
+        }
+    }
+}
+
+// Read live object positions and animation frames. No extra light objects
+// in the simulation or save format, including on quickloads and pickups.
+void collectLights(bool enabled) {
+    lightCount=0;
+    illumination.vertices.clear();
+    illumination.indices.clear();
+    if (!enabled || lightProfiles.empty()) return;
+    sectorLights.assign(s_levelState.sectorCount,0);
+    constexpr float range=96, fadeStart=72;
+    for (unsigned i=0;i<s_levelState.sectorCount;++i) {
+        RSector& sector=s_levelState.sectors[i];
+        if (!sector.objectCount || unsigned(sector.index)>=sectorLights.size()) continue;
+        // Reject distant rooms before looking up any of their assets.
+        if (fixed16ToFloat(sector.boundsMin.x)>s_cameraPos.x+range ||
+            fixed16ToFloat(sector.boundsMax.x)<s_cameraPos.x-range ||
+            fixed16ToFloat(sector.boundsMin.z)>s_cameraPos.z+range ||
+            fixed16ToFloat(sector.boundsMax.z)<s_cameraPos.z-range) continue;
+        int left=sector.objectCount;
+        for (int j=0;left && j<sector.objectCapacity;++j) {
+            const auto* obj=sector.objectList[j];
+            if (!obj) continue;
+            --left;
+            if (!(obj->flags&OBJ_FLAG_NEEDS_TRANSFORM) || !obj->ptr) continue;
+            auto asset=lightProfiles.find(obj->ptr);
+            if (asset==lightProfiles.end()) continue;
+            const auto& p=profiles[asset->second];
+            const Vec3f pos={fixed16ToFloat(obj->posWS.x),fixed16ToFloat(obj->posWS.y)+p.offsetY,
+                             fixed16ToFloat(obj->posWS.z)};
+            if (depth(pos)<-p.radius) continue;
+            const float x=pos.x-s_cameraPos.x,y=pos.y-s_cameraPos.y,z=pos.z-s_cameraPos.z;
+            const float dist2=x*x+y*y+z*z;
+            if (dist2>=range*range) continue;
+            float intensity=std::min(1.f,(range*range-dist2)/(range*range-fadeStart*fadeStart));
+            if (p.explosion && obj->type==OBJ_TYPE_SPRITE) {
+                const auto* anim=WAX_AnimPtr(obj->wax,obj->anim&31);
+                if (anim && anim->frameCount>0)
+                    intensity*=std::max(0.f,1.f-float(obj->frame)/anim->frameCount);
+            }
+            if (intensity<=0) continue;
+            // Keep short-lived moving lights competitive with large static lamps.
+            const float weight=(p.explosion || (obj->entityFlags&ETFLAG_PROJECTILE)) ? 4.f : 1.f;
+            const float score=weight*intensity*p.amp*p.radius*p.radius/(16+dist2);
+            unsigned k=lightCount;
+            while (k && score>lights[k-1].score) {
+                if (k<maxLights) lights[k]=lights[k-1];
+                --k;
+            }
+            if (k==maxLights) continue;
+            lights[k]={pos,&sector,asset->second,intensity,score};
+            if (lightCount<maxLights) ++lightCount;
+        }
+    }
+    for (unsigned i=0;i<lightCount;++i) propagate(i);
+}
+
+// Project the cross section of each light sphere onto the visible surface.
+// Intersect it with the portal-clipped polygon before rasterization so a
+// small light on a long wall costs only the pixels near the source.
+void projectLights(const RSector& sector,const Point* polygon,int n,bool flat) {
+    if (unsigned(sector.index)>=sectorLights.size()) return;
+    unsigned bits=sectorLights[sector.index];
+    if (!bits) return;
+    const auto& origin=polygon[0].p;
+    Vec3f u={1,0,0}, v={0,0,1}, normal={0,1,0};
+    if (!flat) {
+        float dx=0,dz=0,len=0;
+        for (int i=1;i<n;++i) {
+            dx=polygon[i].p.x-origin.x;
+            dz=polygon[i].p.z-origin.z;
+            len=dx*dx+dz*dz;
+            if (len>1e-8f) break;
+        }
+        if (len<=1e-8f) return;
+        const float inv=1/std::sqrt(len);
+        u={dx*inv,0,dz*inv}; v={0,1,0}; normal={-u.z,0,u.x};
+    }
+    auto dot=[](Vec3f a,Vec3f b){return a.x*b.x+a.y*b.y+a.z*b.z;};
+    const float plane=dot(normal,origin);
+    const float sideSign=dot(normal,s_cameraPos)>=plane ? 1.f : -1.f;
+    static Point work[2][maxPoints];
+    while (bits) {
+        const unsigned k=__builtin_ctz(bits);
+        bits&=bits-1;
+        const auto& light=lights[k];
+        const auto& p=profiles[light.profile];
+        const float h=(dot(normal,light.pos)-plane)*sideSign;
+        if (h<-.05f || h>=p.radius) continue;
+        const float radius=std::sqrt(p.radius*p.radius-h*h);
+        const float x=dot(light.pos,u),y=dot(light.pos,v);
+        const Vec4f bounds[]={{u.x,u.y,u.z,radius-x},{-u.x,-u.y,-u.z,radius+x},
+                              {v.x,v.y,v.z,radius-y},{-v.x,-v.y,-v.z,radius+y}};
+        const Point* in=polygon;
+        int count=n;
+        for (int b=0;b<4 && count>=3;++b) {
+            count=clip(in,count,work[b&1],bounds[b]);
+            in=work[b&1];
+        }
+        if (count<3 || illumination.vertices.size()+count>65536) continue;
+        const float strength=light.intensity*attenuation(falloff(h,p.inner,p.radius));
+        const unsigned value=unsigned(125*strength+.5f);
+        if (!value) continue;
+        const float s=(light.profile%columns+.5f)/columns;
+        const float t=(light.profile/columns+.5f)/columns;
+        const float scale=(tile-2)/(2.f*side*radius);
+        const unsigned first=illumination.vertices.size();
+        appendPolygon(illumination,in,count);
+        for (unsigned i=first;i<illumination.vertices.size();++i) {
+            Vertex& a=illumination.vertices[i];
+            const Vec3f pos={a.x,a.y,a.z};
+            a.s=s+(dot(pos,u)-x)*scale;
+            a.t=t+(dot(pos,v)-y)*scale;
+            a.color=0xff000000u | (0x010101u*value);
+        }
+    }
+}
+
+void drawLights() {
+    if (illumination.indices.empty()) return;
+    if (!lightAtlas) {
+        std::vector<uint32_t> pixels(side*side,0xff000000u);
+        for (int i=0;i<profileCount;++i)
+            for (int y=0;y<tile;++y)
+                for (int x=0;x<tile;++x)
+                    pixels[(i/columns*tile+y)*side+i%columns*tile+x]=texel(profiles[i],x,y);
+        glGenTextures(1,&lightAtlas);
+        glBindTexture(GL_TEXTURE_2D,lightAtlas);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,side,side,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+    }
+    glBindTexture(GL_TEXTURE_2D,lightAtlas);
+    glDepthMask(GL_FALSE);
+    glDepthFunc(GL_LEQUAL);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-1,-1);
+    glDisable(GL_ALPHA_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE,GL_ONE);
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+    const auto& a=illumination.vertices.front();
+    glColorPointer(4,GL_UNSIGNED_BYTE,sizeof(Vertex),&a.color);
+    glVertexPointer(4,GL_FLOAT,sizeof(Vertex),&a.x);
+    glTexCoordPointer(2,GL_FLOAT,sizeof(Vertex),&a.s);
+    glDrawElements(GL_TRIANGLES,int(illumination.indices.size()),GL_UNSIGNED_SHORT,illumination.indices.data());
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glEnable(GL_ALPHA_TEST);
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE);
 }
 
 void emit(const Material& material, const Point* points, int n) {
@@ -168,7 +384,7 @@ void surface(Material material, const Point* points, int n, int light) {
     emit(material,points,n);
 }
 
-bool polygon(Material material, const Point* points, int n, int light=0, bool full=false, bool distanceBands=false) {
+bool polygon(Material material, const Point* points, int n, int light=0, bool full=false, bool distanceBands=false, const RSector* receiver=nullptr, bool horizontal=false) {
     if (n<3 || n>32) return false;
     static Point work[2][maxPoints];
     const Frustum* f = frustum_getBack();
@@ -178,6 +394,7 @@ bool polygon(Material material, const Point* points, int n, int light=0, bool fu
         if (n<3) return false;
         points=out;
     }
+    if (lightCount && receiver && !material.masked) projectLights(*receiver,points,n,horizontal);
     if (maskGeometry && material.layout!=Layout::Sky) emitMask(material,points,n);
     if (distanceBands && !full) {
         surface(material,points,n,light);
@@ -192,7 +409,7 @@ bool polygon(Material material, const Point* points, int n, int light=0, bool fu
     return true;
 }
 
-void flat(const TextureData* tex, Vec2f a, Vec2f b, float height, vec2_fixed offset) {
+void flat(const RSector* sector,const TextureData* tex, Vec2f a, Vec2f b, float height, vec2_fixed offset) {
     if (!supported(tex)) return;
     auto vertex = [&](float x,float z) -> Point {
         return {{x,height,z}, (z-fixed16ToFloat(offset.z))*8/tex->height,
@@ -201,7 +418,7 @@ void flat(const TextureData* tex, Vec2f a, Vec2f b, float height, vec2_fixed off
     // Each visible edge sweeps a triangle back to the eye's XZ. The
     // portal's near plane removes the part in the preceding sector.
     Point tri[] = {vertex(a.x,a.z), vertex(b.x,b.z), vertex(s_cameraPos.x,s_cameraPos.z)};
-    polygon({tex->image,nullptr,tex->width,tex->height},tri,3,0,false,true);
+    polygon({tex->image,nullptr,tex->width,tex->height},tri,3,0,false,true,sector,true);
 }
 
 // Fixed-function equivalent of the desktop cylindrical sky lookup.
@@ -257,9 +474,9 @@ void segment(RSector* sector, GPUCachedSector* cached, SegmentClipped* edge, boo
         skyOffset=sector->floorOffset;
     }
     if (sector->floorTex && bottom>s_cameraPos.y && !(sector->flags1 & SEC_FLAGS1_PIT))
-        flat(*sector->floorTex,a,b,bottom,sector->floorOffset);
+        flat(sector,*sector->floorTex,a,b,bottom,sector->floorOffset);
     if (sector->ceilTex && top<s_cameraPos.y && !(sector->flags1 & SEC_FLAGS1_EXTERIOR))
-        flat(*sector->ceilTex,a,b,top,sector->ceilOffset);
+        flat(sector,*sector->ceilTex,a,b,top,sector->ceilOffset);
 
     if (solid || ((sector->flags1 & SEC_FLAGS1_NOWALL_DRAW) &&
         (sector->flags1 & (SEC_FLAGS1_PIT|SEC_FLAGS1_EXTERIOR)))) return;
@@ -278,7 +495,7 @@ void segment(RSector* sector, GPUCachedSector* cached, SegmentClipped* edge, boo
             Point quad[] = {{{l.x,hi,l.z},v0,u0},{{r.x,hi,r.z},v0,u1},
                             {{r.x,lo,r.z},v1,u1},{{l.x,lo,l.z},v1,u0}};
             polygon({t->image,nullptr,t->width,t->height,nullptr,masked || decal,
-                    decal ? Layout::Sign : Layout::World},quad,4,light,decal && (w.flags1 & WF1_ILLUM_SIGN),true);
+                    decal ? Layout::Sign : Layout::World},quad,4,light,decal && (w.flags1 & WF1_ILLUM_SIGN),true,sector);
         };
         float u0=ua+fixed16ToFloat(off.x), u1=ub+fixed16ToFloat(off.x);
         if (supported(tex)) {
@@ -436,6 +653,7 @@ bool drawWorld3D(RSector* sector) {
         maskGeometry=previousMask==&maskBuffers[0] ? &maskBuffers[1] : &maskBuffers[0];
         maskGeometry->used=0;
     }
+    collectLights(g.dynamicLighting);
     lightBreaks();
     pinedra_traverseScene(sector);
     if (skyTexture) {
@@ -509,6 +727,8 @@ bool unavailable;
 void releaseBloom() {
     maskGeometry=previousMask=nullptr;
     for (auto& g : maskBuffers) g=MaskGeometry{};
+    if (lightAtlas) glDeleteTextures(1,&lightAtlas);
+    lightAtlas=0;
     mask.destroy();
     glow.destroy();
     unavailable = false;
@@ -641,6 +861,7 @@ bool render(SDL_Renderer* renderer, const uint32_t* palette) {
     glClearColor(0,0,0,1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     drawScene(palette, false);
+    if (graphics.dynamicLighting) drawLights();
     if (bloom) {
         composite(glow, graphics.bloomStrength, 0, 0);
         restoreWorldState();
@@ -678,6 +899,9 @@ bool render(SDL_Renderer* renderer, const uint32_t* palette) {
     glPopClientAttrib();
     glPopAttrib();
     static unsigned frames;
+    if (graphics.dynamicLighting && frames%120==0 && SDL_getenv("PND_STATS"))
+        SDL_Log("Lights: %u assets, %u sources, %u triangles, first %s",unsigned(lightProfiles.size()),
+                lightCount,unsigned(illumination.indices.size()/3),lightCount?profiles[lights[0].profile].name:"none");
     if ((frames++ % 120)==0)
         SDL_Log("Pinedra 3D: %d portals, %d segments, %d sprites, %u model faces, %u triangles, %u batches, pitch %.3f, GL error %x",
             s_portalsTraversed,s_wallSegGenerated,sprites,modelFaces,triangles,batchCount,s_cameraDir.y,glGetError());

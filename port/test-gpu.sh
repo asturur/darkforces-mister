@@ -23,7 +23,7 @@ if [[ $variant == gpu-3d ]]; then
     unzip -p "$zip" darkforces/UI_Images/ReticleAtlas.png | cmp "$src/UI_Images/ReticleAtlas.png" -
     grep -Eq '^build .*/PinedraVideo[.]cpp[.]o:' "$ninja"
     LC_ALL=C grep -aqF 'Pinedra 3D:' "$bin"
-    for key in msaa useBilinear useMipmapping; do
+    for key in msaa useBilinear useMipmapping dynamicLighting; do
         LC_ALL=C grep -aqF "$key" "$bin"
     done
     for src in Gpu3D rclassicGPU rsectorGPU frustum sbuffer; do
@@ -40,7 +40,7 @@ else
     LC_ALL=C grep -aqF 'GPU probe:' "$bin"
     grep -Eq '^build .*/GpuProbe[.]cpp[.]o:' "$ninja"
     if grep -Eq '^build .*/(RClassic_GPU/.*|Gpu3D[.]cpp)[.]o:' "$ninja" ||
-       LC_ALL=C grep -aqE 'Pinedra MSAA|useBilinear|useMipmapping' "$bin"; then
+       LC_ALL=C grep -aqE 'Pinedra MSAA|useBilinear|useMipmapping|dynamicLighting' "$bin"; then
         echo "3D code linked into the legacy build" >&2
         exit 1
     fi

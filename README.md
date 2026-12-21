@@ -72,12 +72,17 @@ With **Pinedra 3D** selected, use **A** to toggle each option on CRT or HDMI. Cl
 | 2x MSAA | On when available | Smooths polygon edges. The driver determines the sample count. |
 | Bilinear filtering | Off | Blends neighbouring texture pixels for smoother close-ups. |
 | Mipmapping | Off | Uses smaller texture levels in the distance to reduce shimmer. |
+| Dynamic lighting | Off | Casts coloured light on opaque walls, floors and ceilings. Works independently of bloom. |
 
 Try mipmapping alone to keep nearby surfaces pixelated. Both texture options apply to opaque world surfaces, textured models and the sky. Sprites, cutouts, signs, weapons, HUD, crosshair and menus keep their original sampling.
 
 **HUD scale** also appears under **HUD**. In Pinedra 3D, status panels and message glyphs use whole multiples of their original pixels. The default is 2×. The scale is limited to the largest 320 × 200 multiple that fits, up to 3×. A smaller output temporarily caps the selection. The weapon and aiming reticle scale independently.
 
 **Crosshair** starts on with a green sight. Choose one of TFE's 18 patterns and adjust size, colour and opacity. The game hides the sight for native menus, the automap and the PDA.
+
+**Dynamic lighting** is experimental. This branch adapts the [21 light profiles from TFE's true colour renderer](https://github.com/TheForceEngine/TheForceEngine/blob/92cbdc3ec6ca75c90fed231c1ed50264b08dcc58/TheForceEngine/Definitions/lights.txt) and adds 19 projectile and explosion profiles. The renderer follows live objects, selects up to 12 lights and checks up to 16 connected sectors per light. It projects the light through open doorways and draws the affected surfaces in one additive pass. Try switching it on and off in front of the Secret Base hologram.
+
+The fixed-function pass approximates the shader's falloff with a texture atlas. It skips masked surfaces, sprites and models as receivers. Lights can bleed around corners and cast no shadows. No extra data files are needed.
 
 **Bloom** starts off. It uses TFE's indexed emissive range (palette entries 1–31), a small depth-tested scene pass, a filtered downsample and an additive blend before the HUD. Intensity sets the added light and spread adjusts the filter radius. The shader-free approximation can miss fine lights and costs extra GPU time. Leave it off for the most consistent 60 Hz output.
 
@@ -193,7 +198,9 @@ TFE_GPU_3D=1 bash port/test-gpu.sh
 
 If Zig is installed elsewhere, export ZIG with the absolute path to the executable and skip the pip step. The output is `build/darkforces-gpu-3d.zip`. For the software renderer tests, run `bash port/package-game.sh` and `bash port/test-game.sh` with unzip and Docker with ARMv7 emulation.
 
-Setup clones the [public Pinedra branch of The Force Engine](https://github.com/asturur/TheForceEngine/tree/pinedra-mister), checks out the commit pinned in `scripts/versions.sh` and verifies the Pinedra SDK 0.5.81 archive. No GitHub login is needed. The standalone build uses this repository's `port/` folder. Collection builds the platform sources in the engine fork directly.
+On the local `experiment/dynamic-lighting` branch, first check out the matching local engine branch in `TheForceEngine/`. The experimental commit is unpublished. The public clone alone cannot supply it.
+
+For the published version, setup clones the [public Pinedra branch of The Force Engine](https://github.com/asturur/TheForceEngine/tree/pinedra-mister), checks out the commit pinned in `scripts/versions.sh` and verifies the Pinedra SDK 0.5.81 archive. No GitHub login is needed. The standalone build uses this repository's `port/` folder. Collection builds the platform sources in the engine fork directly.
 
 For development use `TFE_GPU_3D=1 bash port/build-game.sh`. Keep engine changes on `pinedra-mister` and reserve `master` for upstream updates. After an engine change, update `TFE_PORT_REV` and run `bash scripts/export-tfe.sh` to refresh the reviewable diff against `TFE_REV`. Packaging checks the engine source against that diff.
 

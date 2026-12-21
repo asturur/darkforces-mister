@@ -192,6 +192,7 @@ void settings()
         }
     }
     if (g.pinedraGpu) {
+        ImGui::Checkbox("Dynamic lighting", &g.dynamicLighting);
         ImGui::Checkbox("Bloom", &g.bloomEnabled);
         if (g.bloomEnabled) {
             ImGui::SliderFloat("Intensity", &g.bloomStrength, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);

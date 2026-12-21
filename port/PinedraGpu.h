@@ -19,6 +19,8 @@ struct RWallSegmentFloat;
 namespace PinedraGpu {
 #ifdef TFE_GPU_3D
 bool drawingWorld();
+void registerLightAsset(const void* asset, const char* name);
+void releaseLightAsset(const void* asset);
 bool drawWorld3D(RSector* sector);
 #endif
 void begin(uint8_t* frame, int width, int height);

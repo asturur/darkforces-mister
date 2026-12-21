@@ -1,10 +1,36 @@
 #include "PinedraVideo.h"
 #include "PinedraPointer.h"
+#include "PinedraLights.h"
 #include <cassert>
 #include <cstdio>
 
+static void testLights()
+{
+    using namespace PinedraLights;
+    assert(attenuation(0)==1 && attenuation(1)==0);
+    assert(std::abs(attenuation(.5f)-.45f)<1e-6f);
+    assert(falloff(3,5,15)==0 && falloff(10,5,15)==.5f && falloff(20,5,15)==1);
+    for (const auto& p : profiles) {
+        assert(p.radius>p.inner && p.inner>=0 && p.amp>0 && p.amp<=1);
+        assert(texel(p,tile/2,tile/2)!=0xff000000u);
+        // Keep bilinear samples at the edge from picking up adjacent lights.
+        for (int i=0;i<tile;++i) {
+            assert(texel(p,i,0)==0xff000000u && texel(p,i,tile-1)==0xff000000u);
+            assert(texel(p,0,i)==0xff000000u && texel(p,tile-1,i)==0xff000000u);
+        }
+    }
+    assert(reaches(-8,3,8,3,-2,2,4));
+    assert(reaches(8,3,-8,3,-2,2,4));
+    assert(!reaches(-8,3,8,3,0,0,4));   // closed door
+    assert(!reaches(-8,3,8,3,3,5,4));   // above opening
+    assert(!reaches(-8,3,8,3,-5,-3,4)); // below opening
+    assert(!reaches(3,3,8,3,-2,2,4));   // beyond endpoint
+    assert(!reaches(0,0,0,0,-2,2,4));   // degenerate wall
+}
+
 int main()
 {
+    testLights();
     using namespace PinedraVideo;
     uint8_t map[32*256] = {};
     assert(!fixedGlow(nullptr) && !fixedGlow(map));
@@ -52,5 +78,5 @@ int main()
             if (requested > expectedMax[i]) assert(scale == expectedMax[i]);
         }
     }
-    puts("Pinedra bloom colormaps, projection, canvas, menu pointer and integer HUD scales verified");
+    puts("Pinedra dynamic lights, bloom colormaps, projection, canvas, menu pointer and integer HUD scales verified");
 }
