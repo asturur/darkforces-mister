@@ -128,7 +128,8 @@ struct LitSurface {
     Material material;
     unsigned first, count;
 };
-bool lightMaterials;
+bool lightMaterials, lightShadows;
+std::vector<Shadow> shadows[maxLights];
 std::vector<std::array<float,2>> surfaceUV;
 std::vector<LitSurface> litSurfaces;
 GLuint lightAtlas;
@@ -144,13 +145,16 @@ uint32_t actorTint(const RSector* sector, Vec3f pos, const void* owner) {
     float rgb[3]={};
     unsigned bits=sectorLights[sector->index];
     while (bits) {
-        const Light& l=lights[__builtin_ctz(bits)];
+        const unsigned k=__builtin_ctz(bits);
+        const Light& l=lights[k];
         bits&=bits-1;
         if (l.owner==owner) continue;
         const Profile& p=profiles[l.profile];
         const float dx=l.pos.x-pos.x, dy=l.pos.y-pos.y, dz=l.pos.z-pos.z;
         const float d2=dx*dx+dy*dy+dz*dz;
         if (d2>=p.radius*p.radius) continue;
+        if (lightShadows && std::any_of(shadows[k].begin(),shadows[k].end(),
+            [&](const Shadow& shadow){return shadow.contains(-dx,-dy,-dz);})) continue;
         const float f=falloff(std::sqrt(d2),p.inner,p.radius);
         const float a=l.intensity*p.amp*attenuation(f);
         for (int c=0;c<3;++c) rgb[c]+=a*(p.center[c]+f*(p.edge[c]-p.center[c]));
@@ -191,19 +195,38 @@ void propagate(unsigned index) {
     const RSector* queue[maxLightSectors]={light.sector};
     sectorLights[light.sector->index] |= bit;
     unsigned count=1;
-    for (unsigned i=0;i<count && count<maxLightSectors;++i) {
+    if (lightShadows) shadows[index].clear();
+    for (unsigned i=0;i<count;++i) {
         const auto* sector=queue[i];
         for (int k=0;k<sector->wallCount;++k) {
             const RWall& w=sector->walls[k];
             const RSector* next=w.nextSector;
-            if (!next || unsigned(next->index)>=sectorLights.size() || (sectorLights[next->index]&bit)) continue;
+            if (lightShadows) {
+                // Rebuild from current wall endpoints and heights. Moving
+                // doors, elevators and projectiles never reuse stale bounds.
+                const float ceil=fixed16ToFloat(sector->ceilingHeight)-pos.y;
+                const float floor=fixed16ToFloat(sector->floorHeight)-pos.y;
+                auto cast=[&](float lo,float hi) {
+                    Shadow volume;
+                    if (volume.build(fixed16ToFloat(w.w0->x)-pos.x,fixed16ToFloat(w.w0->z)-pos.z,
+                                     fixed16ToFloat(w.w1->x)-pos.x,fixed16ToFloat(w.w1->z)-pos.z,
+                                     lo,hi,radius)) shadows[index].push_back(volume);
+                };
+                if (!next || next->ceilingHeight>=next->floorHeight) cast(ceil,floor);
+                else {
+                    cast(ceil,std::min(floor,fixed16ToFloat(next->ceilingHeight)-pos.y));
+                    cast(std::max(ceil,fixed16ToFloat(next->floorHeight)-pos.y),floor);
+                }
+            }
+            if (count==maxLightSectors || !next || unsigned(next->index)>=sectorLights.size() ||
+                (sectorLights[next->index]&bit)) continue;
             const float top=fixed16ToFloat(std::max(sector->ceilingHeight,next->ceilingHeight))-pos.y;
             const float bottom=fixed16ToFloat(std::min(sector->floorHeight,next->floorHeight))-pos.y;
             if (!reaches(fixed16ToFloat(w.w0->x)-pos.x,fixed16ToFloat(w.w0->z)-pos.z,
                          fixed16ToFloat(w.w1->x)-pos.x,fixed16ToFloat(w.w1->z)-pos.z,top,bottom,radius)) continue;
             sectorLights[next->index] |= bit;
             queue[count++]=next;
-            if (count==maxLightSectors) break;
+            if (!lightShadows && count==maxLightSectors) return;
         }
     }
 }
@@ -265,6 +288,61 @@ void collectLights(bool enabled) {
     for (unsigned i=0;i<lightCount;++i) propagate(i);
 }
 
+
+// Subtract a shadow volume from a convex receiver. Each successive plane
+// peels off a lit piece and passes the inside to the next plane. The final
+// intersection stays unlit. Positions and both texture projections remain
+// continuous at the cuts. Bound fragmentation in complex custom levels.
+template<class Emit>
+void clipShadows(unsigned lightIndex,const Point* polygon,int n,Emit emitPiece) {
+    if (!lightShadows || shadows[lightIndex].empty()) return emitPiece(polygon,n);
+    static std::array<std::vector<Point>,32> pieces;
+    static Point work[2][maxPoints],outside[maxPoints];
+    pieces[0].assign(polygon,polygon+n);
+    unsigned used=1;
+    const Vec3f pos=lights[lightIndex].pos;
+    for (const Shadow& shadow : shadows[lightIndex]) {
+        Vec4f planes[5];
+        for (int i=0;i<5;++i) {
+            const auto& p=shadow.planes[i];
+            planes[i]={p.x,p.y,p.z,p.w-(p.x*pos.x+p.y*pos.y+p.z*pos.z)};
+        }
+        // New pieces are outside this volume. Only visit the original set.
+        for (int j=int(used)-1;j>=0;--j) {
+            const auto& piece=pieces[j];
+            bool disjoint=false;
+            for (const auto& plane : planes) {
+                bool inside=false;
+                for (const auto& v : piece)
+                    if (frustum_planeDist(&plane,&v.p)>0) { inside=true; break; }
+                if (!inside) { disjoint=true; break; }
+            }
+            if (disjoint) continue;
+            const Point* in=piece.data();
+            int count=int(piece.size());
+            const unsigned start=used;
+            for (int i=0;i<5 && count>=3;++i) {
+                const auto& p=planes[i];
+                int out=clip(in,count,outside,{-p.x,-p.y,-p.z,-p.w});
+                if (out>=3) {
+                    if (used==pieces.size()) { count=0; break; }
+                    pieces[used++].assign(outside,outside+out);
+                }
+                count=clip(in,count,work[i&1],p);
+                in=work[i&1];
+            }
+            if (count<3) {
+                used=start; // no intersection or out of space, keep original
+            } else {
+                --used;
+                if (unsigned(j)!=used) pieces[j].swap(pieces[used]);
+            }
+        }
+        if (!used) return;
+    }
+    for (unsigned j=0;j<used;++j) emitPiece(pieces[j].data(),int(pieces[j].size()));
+}
+
 // Project the cross section of each light sphere onto the visible surface.
 // Intersect it with the portal-clipped polygon before rasterization so a
 // small light on a long wall costs only the pixels near the source.
@@ -315,21 +393,24 @@ void projectLights(const Material& material,const RSector& sector,const Point* p
         const float s=(light.profile%columns+.5f)/columns;
         const float t=(light.profile/columns+.5f)/columns;
         const float scale=(tile-2)/(2.f*side*radius);
-        const unsigned first=illumination.vertices.size();
-        if (lightMaterials) {
-            if (litSurfaces.empty() || !(litSurfaces.back().material==material))
-                litSurfaces.push_back({material,unsigned(illumination.indices.size()),0});
-            litSurfaces.back().count+=3*(count-2);
-            for (int i=0;i<count;++i) surfaceUV.push_back({in[i].s,in[i].t});
-        }
-        appendPolygon(illumination,in,count);
-        for (unsigned i=first;i<illumination.vertices.size();++i) {
-            Vertex& a=illumination.vertices[i];
-            const Vec3f pos={a.x,a.y,a.z};
-            a.s=s+(dot(pos,u)-x)*scale;
-            a.t=t+(dot(pos,v)-y)*scale;
-            a.color=0xff000000u | (0x010101u*value);
-        }
+        clipShadows(k,in,count,[&](const Point* vertices,int vertexCount) {
+            if (illumination.vertices.size()+vertexCount>65536) return;
+            const unsigned first=illumination.vertices.size();
+            if (lightMaterials) {
+                if (litSurfaces.empty() || !(litSurfaces.back().material==material))
+                    litSurfaces.push_back({material,unsigned(illumination.indices.size()),0});
+                litSurfaces.back().count+=3*(vertexCount-2);
+                for (int i=0;i<vertexCount;++i) surfaceUV.push_back({vertices[i].s,vertices[i].t});
+            }
+            appendPolygon(illumination,vertices,vertexCount);
+            for (unsigned i=first;i<illumination.vertices.size();++i) {
+                Vertex& a=illumination.vertices[i];
+                const Vec3f pos={a.x,a.y,a.z};
+                a.s=s+(dot(pos,u)-x)*scale;
+                a.t=t+(dot(pos,v)-y)*scale;
+                a.color=0xff000000u | (0x010101u*value);
+            }
+        });
     }
 }
 
@@ -782,6 +863,7 @@ bool drawWorld3D(RSector* sector) {
         maskGeometry=previousMask==&maskBuffers[0] ? &maskBuffers[1] : &maskBuffers[0];
         maskGeometry->used=0;
     }
+    lightShadows=g.dynamicLighting && g.lightShadows;
     collectLights(g.dynamicLighting);
     actorCount=0;
     lightActors=lightCount && g.lightActors;
@@ -1039,9 +1121,13 @@ bool render(SDL_Renderer* renderer, const uint32_t* palette) {
     glPopClientAttrib();
     glPopAttrib();
     static unsigned frames;
-    if (graphics.dynamicLighting && frames%120==0 && SDL_getenv("PND_STATS"))
-        SDL_Log("Lights: %u assets, %u sources, %u triangles, first %s",unsigned(lightProfiles.size()),
-                lightCount,unsigned(illumination.indices.size()/3),lightCount?profiles[lights[0].profile].name:"none");
+    if (graphics.dynamicLighting && frames%120==0 && SDL_getenv("PND_STATS")) {
+        unsigned volumes=0;
+        if (lightShadows) for (unsigned i=0;i<lightCount;++i) volumes+=shadows[i].size();
+        SDL_Log("Lights: %u sources, %u triangles, %u volumes, %u actor batches, weapon %08x, first %s",
+                lightCount,unsigned(illumination.indices.size()/3),volumes,actorCount,weaponTint,
+                lightCount?profiles[lights[0].profile].name:"none");
+    }
     if ((frames++ % 120)==0)
         SDL_Log("Pinedra 3D: %d portals, %d segments, %d sprites, %u model faces, %u triangles, %u batches, pitch %.3f, GL error %x",
             s_portalsTraversed,s_wallSegGenerated,sprites,modelFaces,triangles,batchCount,s_cameraDir.y,glGetError());

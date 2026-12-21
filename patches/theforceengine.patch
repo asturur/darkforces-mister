@@ -4157,7 +4157,7 @@ index 492ec4b37033f4a52810e369ec7f69c52cac7615..8fc58845e908fe27587cae0b12ed2207
  		s_usedTexels += w * h;
  
 diff --git a/TheForceEngine/TFE_Settings/settings.cpp b/TheForceEngine/TFE_Settings/settings.cpp
-index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d47318c5250b 100644
+index a0b5a27380428296aa75e6b28e855582feeb122b..f49f22c6239b17382496a00b3b2b706c49c05f54 100644
 --- a/TheForceEngine/TFE_Settings/settings.cpp
 +++ b/TheForceEngine/TFE_Settings/settings.cpp
 @@ -322,7 +322,9 @@ namespace TFE_Settings
@@ -4178,7 +4178,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  		writeKeyValue_Int(settings, "gameWidth", s_graphicsSettings.gameResolution.x);
  		writeKeyValue_Int(settings, "gameHeight", s_graphicsSettings.gameResolution.z);
  		writeKeyValue_Int(settings, "fov", s_graphicsSettings.fov);
-@@ -457,6 +460,34 @@ namespace TFE_Settings
+@@ -457,6 +460,35 @@ namespace TFE_Settings
  		writeKeyValue_Float(settings, "saturation", s_graphicsSettings.saturation);
  		writeKeyValue_Float(settings, "gamma", s_graphicsSettings.gamma);
  
@@ -4199,6 +4199,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
 +		writeKeyValue_Bool(settings, "lightActors", s_graphicsSettings.lightActors);
 +		writeKeyValue_Bool(settings, "smoothLighting", s_graphicsSettings.smoothLighting);
 +		writeKeyValue_Bool(settings, "lightMaterials", s_graphicsSettings.lightMaterials);
++		writeKeyValue_Bool(settings, "lightShadows", s_graphicsSettings.lightShadows);
 +		writeKeyValue_Bool(settings, "useBilinear", s_graphicsSettings.useBilinear);
 +		writeKeyValue_Bool(settings, "useMipmapping", s_graphicsSettings.useMipmapping);
 +#endif
@@ -4213,7 +4214,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  		writeKeyValue_Bool(settings, "reticleEnable", s_graphicsSettings.reticleEnable);
  		writeKeyValue_Int(settings, "reticleIndex", s_graphicsSettings.reticleIndex);
  		writeKeyValue_Float(settings, "reticleRed", s_graphicsSettings.reticleRed);
-@@ -468,11 +499,7 @@ namespace TFE_Settings
+@@ -468,11 +500,7 @@ namespace TFE_Settings
  		writeKeyValue_Bool(settings, "bloomEnabled", s_graphicsSettings.bloomEnabled);
  		writeKeyValue_Float(settings, "bloomStrength", s_graphicsSettings.bloomStrength);
  		writeKeyValue_Float(settings, "bloomSpread", s_graphicsSettings.bloomSpread);
@@ -4226,7 +4227,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  	}
  
  	void writeEnhancementsSettings(FileStream& settings)
-@@ -515,8 +542,10 @@ namespace TFE_Settings
+@@ -515,8 +543,10 @@ namespace TFE_Settings
  		writeHeader(settings, c_sectionNames[SECTION_SYSTEM]);
  		writeKeyValue_Bool(settings, "gameExitsToMenu", s_systemSettings.gameQuitExitsToMenu);
  		writeKeyValue_Bool(settings, "returnToModLoader", s_systemSettings.returnToModLoader);
@@ -4237,7 +4238,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  	}
  
  	void writeA11ySettings(FileStream& settings)
-@@ -660,6 +689,10 @@ namespace TFE_Settings
+@@ -660,6 +690,10 @@ namespace TFE_Settings
  
  		size_t bufferPos = 0;
  		SectionID curSection = SECTION_INVALID;
@@ -4248,7 +4249,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  
  		while (bufferPos < len)
  		{
-@@ -686,10 +719,19 @@ namespace TFE_Settings
+@@ -686,10 +720,19 @@ namespace TFE_Settings
  					parseWindowSettings(tokens[0].c_str(), tokens[1].c_str());
  					break;
  				case SECTION_GRAPHICS:
@@ -4268,7 +4269,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  					break;
  				case SECTION_HUD:
  					parseHudSettings(tokens[0].c_str(), tokens[1].c_str());
-@@ -720,6 +762,9 @@ namespace TFE_Settings
+@@ -720,6 +763,9 @@ namespace TFE_Settings
  				};
  			}
  		}
@@ -4278,7 +4279,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  	}
  
  	void parseWindowSettings(const char* key, const char* value)
-@@ -756,6 +801,7 @@ namespace TFE_Settings
+@@ -756,6 +802,7 @@ namespace TFE_Settings
  
  	void parseGraphicsSettings(const char* key, const char* value)
  	{
@@ -4286,7 +4287,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  		if (strcasecmp("gameWidth", key) == 0)
  		{
  			s_graphicsSettings.gameResolution.x = parseInt(value);
-@@ -788,7 +834,15 @@ namespace TFE_Settings
+@@ -788,7 +835,15 @@ namespace TFE_Settings
  		{
  			s_graphicsSettings.perspectiveCorrectTexturing = parseBool(value);
  		}
@@ -4303,7 +4304,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  		{
  			s_graphicsSettings.extendAjoinLimits = parseBool(value);
  		}
-@@ -808,10 +862,13 @@ namespace TFE_Settings
+@@ -808,10 +863,13 @@ namespace TFE_Settings
  		{
  			s_graphicsSettings.ignore3doLimits = parseBool(value);
  		}
@@ -4317,7 +4318,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  		else if (strcasecmp("useBilinear", key) == 0)
  		{
  			s_graphicsSettings.useBilinear = parseBool(value);
-@@ -820,10 +877,12 @@ namespace TFE_Settings
+@@ -820,10 +878,12 @@ namespace TFE_Settings
  		{
  			s_graphicsSettings.useMipmapping = parseBool(value);
  		}
@@ -4330,7 +4331,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  		else if (strcasecmp("suppressGPUWarnings", key) == 0)
  		{
  			s_graphicsSettings.suppressGPUWarnings = parseBool(value);
-@@ -856,6 +915,38 @@ namespace TFE_Settings
+@@ -856,6 +916,42 @@ namespace TFE_Settings
  		{
  			s_graphicsSettings.gamma = parseFloat(value);
  		}
@@ -4360,6 +4361,10 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
 +		{
 +			s_graphicsSettings.lightMaterials = parseBool(value);
 +		}
++		else if (strcasecmp("lightShadows", key) == 0)
++		{
++			s_graphicsSettings.lightShadows = parseBool(value);
++		}
 +		else if (strcasecmp("msaa", key) == 0)
 +		{
 +			s_graphicsSettings.msaa = parseBool(value);
@@ -4369,7 +4374,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  		else if (strcasecmp("reticleEnable", key) == 0)
  		{
  			s_graphicsSettings.reticleEnable = parseBool(value);
-@@ -896,6 +987,8 @@ namespace TFE_Settings
+@@ -896,6 +992,8 @@ namespace TFE_Settings
  		{
  			s_graphicsSettings.bloomSpread = parseFloat(value);
  		}
@@ -4378,7 +4383,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  		else if (strcasecmp("renderer", key) == 0)
  		{
  			s_graphicsSettings.rendererIndex = parseInt(value);
-@@ -912,6 +1005,7 @@ namespace TFE_Settings
+@@ -912,6 +1010,7 @@ namespace TFE_Settings
  		{
  			s_graphicsSettings.forceGouraudShading = parseBool(value);
  		}	
@@ -4386,7 +4391,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  	}
  
  	void parseEnhancementsSettings(const char* key, const char* value)
-@@ -1030,6 +1124,7 @@ namespace TFE_Settings
+@@ -1030,6 +1129,7 @@ namespace TFE_Settings
  		{
  			s_systemSettings.returnToModLoader = parseBool(value);
  		}
@@ -4394,7 +4399,7 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  		else if (strcasecmp("gifRecordingFramerate", key) == 0)
  		{
  			s_systemSettings.gifRecordingFramerate = parseFloat(value);
-@@ -1038,6 +1133,7 @@ namespace TFE_Settings
+@@ -1038,6 +1138,7 @@ namespace TFE_Settings
  		{
  			s_systemSettings.showGifPathConfirmation = parseBool(value);
  		}
@@ -4403,10 +4408,10 @@ index a0b5a27380428296aa75e6b28e855582feeb122b..27d579b92ade358947689f3deab5d473
  	
  	void parseA11ySettings(const char* key, const char* value)
 diff --git a/TheForceEngine/TFE_Settings/settings.h b/TheForceEngine/TFE_Settings/settings.h
-index 2bcd7b09eb56da8436e4e97186e0f661530e1e4f..799c4657fc92e21c20068491f74762f13d0d0a15 100644
+index 2bcd7b09eb56da8436e4e97186e0f661530e1e4f..96a60da07068fc4152be4d7892a50c270618e631 100644
 --- a/TheForceEngine/TFE_Settings/settings.h
 +++ b/TheForceEngine/TFE_Settings/settings.h
-@@ -59,7 +59,36 @@ struct TFE_Settings_Window
+@@ -59,7 +59,37 @@ struct TFE_Settings_Window
  
  struct TFE_Settings_Graphics
  {
@@ -4427,6 +4432,7 @@ index 2bcd7b09eb56da8436e4e97186e0f661530e1e4f..799c4657fc92e21c20068491f74762f1
 +	bool lightActors = false;
 +	bool smoothLighting = false;
 +	bool lightMaterials = false;
++	bool lightShadows = false;
 +	static constexpr const char* gpuName() { return "Pinedra 3D"; }
 +#else
 +	static constexpr const char* gpuName() { return "Pinedra GPU prototype"; }
@@ -4443,7 +4449,7 @@ index 2bcd7b09eb56da8436e4e97186e0f661530e1e4f..799c4657fc92e21c20068491f74762f1
  	bool  widescreen = false;
  	bool  asyncFramebuffer = true;
  	bool  gpuColorConvert = true;
-@@ -93,7 +122,11 @@ struct TFE_Settings_Graphics
+@@ -93,7 +123,11 @@ struct TFE_Settings_Graphics
  	f32  anisotropyQuality = 1.0f;	// quality of anisotropic filtering, 0 disables.
  
  	// Reticle

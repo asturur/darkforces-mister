@@ -101,4 +101,36 @@ inline bool reaches(float ax,float az,float bx,float bz,float top,float bottom,f
     const float x=ax+dx*s, z=az+dz*s, y=std::max(top,std::max(0.f,-bottom));
     return x*x+y*y+z*z<radius*radius;
 }
+
+// In light-relative coordinates the rays through a rectangular wall bound
+// four planes. A fifth plane keeps the wall itself lit. Splitting at the
+// opening's top and bottom also handles a door partway through its travel.
+struct ShadowPlane {
+    float x,y,z,w;
+    float distance(float px,float py,float pz) const { return x*px+y*py+z*pz+w; }
+};
+struct Shadow {
+    ShadowPlane planes[5];
+    bool contains(float x,float y,float z) const {
+        for (const auto& plane : planes) if (plane.distance(x,y,z)<0) return false;
+        return true;
+    }
+    bool build(float ax,float az,float bx,float bz,float top,float bottom,float radius) {
+        if (!reaches(ax,az,bx,bz,top,bottom,radius)) return false;
+        float tx=bx-ax,tz=bz-az;
+        const float len=std::sqrt(tx*tx+tz*tz);
+        tx/=len;
+        tz/=len;
+        const float nx=-tz,nz=tx;
+        const float d=nx*ax+nz*az;
+        if (d<.01f) return false; // back-facing or coplanar
+        const float a=tx*ax+tz*az,b=a+len;
+        planes[0]={nx,0,nz,-d-.015625f};
+        planes[1]={tx*d-a*nx,0,tz*d-a*nz,0};
+        planes[2]={b*nx-tx*d,0,b*nz-tz*d,0};
+        planes[3]={-top*nx,d,-top*nz,0};
+        planes[4]={bottom*nx,-d,bottom*nz,0};
+        return true;
+    }
+};
 }

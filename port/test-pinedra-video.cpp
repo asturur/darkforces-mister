@@ -25,6 +25,15 @@ static void testLights()
             assert(texel(p,0,i)==0xff000000u && texel(p,tile-1,i)==0xff000000u);
         }
     }
+    Shadow wall;
+    assert(wall.build(-2,3,2,3,-2,2,8));
+    assert(wall.contains(0,0,4) && wall.contains(3,0,6));
+    assert(!wall.contains(0,0,3) && !wall.contains(0,0,2)); // receiver and near side
+    assert(!wall.contains(5,0,6) && !wall.contains(0,5,6));
+    assert(!wall.build(2,3,-2,3,-2,2,8)); // back face
+    assert(wall.build(-2,3,2,3,-2,-1,8)); // raised door
+    assert(!wall.contains(0,0,6) && wall.contains(0,-3,6));
+    assert(wall.build(3,2,3,-2,-2,2,8) && wall.contains(6,0,0));
     assert(reaches(-8,3,8,3,-2,2,4));
     assert(reaches(8,3,-8,3,-2,2,4));
     assert(!reaches(-8,3,8,3,0,0,4));   // closed door

@@ -76,6 +76,7 @@ With **Pinedra 3D** selected, use **A** to toggle each option on CRT or HDMI. Cl
 | Sprite & weapon lighting | Off | Nearby lights tint sprites and the weapon. Fullbright colours stay unchanged. |
 | Smooth distance lighting | Off | Blends original colormap rows with distance. Works independently of dynamic lighting. |
 | Texture-aware lighting | Off | Multiplies coloured light by the original surface texture. Dark materials reflect less light. |
+| Dynamic shadows | Off | Walls and door openings clip light on world surfaces and lit sprites and weapons. |
 
 Try mipmapping alone to keep nearby surfaces pixelated. Both texture options apply to opaque world surfaces, textured models and the sky. Sprites, cutouts, signs, weapons, HUD, crosshair and menus keep their original sampling.
 
@@ -83,17 +84,32 @@ Try mipmapping alone to keep nearby surfaces pixelated. Both texture options app
 
 **Crosshair** starts on with a green sight. Choose one of TFE's 18 patterns and adjust size, colour and opacity. The game hides the sight for native menus, the automap and the PDA.
 
-The bracketed labels estimate the FPS cost at 960 × 720 with 2× MSAA, mipmaps and bloom enabled, with VSync off. Low means under 5% fewer frames per second, Med means 5–12% and High means more than 12%. The scene and number of lights matter. Measurements use the animated Secret Base projector room, with dynamic lighting on. Each configuration runs twice in opposite orders after warm-up, counting 120 fresh world frames each time. The indented effects require Dynamic lighting. Their saved choices survive turning the parent off.
+### Lighting cost on MiSTer
 
-Sprite and weapon lighting measured 72.6 FPS off and 70.9 FPS on. This view had one lit sprite. The weapon was out of range.
+The indented options require **Dynamic lighting**. Disabling it preserves the individual selections. Smooth distance lighting also works on its own. All four options default to off.
 
-Smooth distance lighting gave 69.6 FPS alone and 66.7 with sprite and weapon lighting, versus 72.6 with both off. The average cost across paired combinations was 7.6%.
+The estimates use the animated Secret Base projector room at 960 × 720, with 2× MSAA, mipmaps, bloom and uncapped output. Low means under 5% fewer FPS, Med means 5–12% and High means more than 12%. The scene and number of lights matter. In particular, the weapon was outside the light radius and one sprite received light in the timed view.
 
-Texture-aware lighting measured 68.8 FPS alone versus 73.4 with the three effects off. Across eight combinations the average cost was 3.7%. All three together reached 66.3 FPS.
+| Option | Estimated cost | FPS reduction |
+|---|---|---:|
+| Dynamic lighting alone | Med | 6.3% |
+| Sprite & weapon lighting | Low | 1.0% |
+| Smooth distance lighting | Med | 5.1% |
+| Texture-aware lighting | Med | 5.8% |
+| Dynamic shadows | Low | 1.2% |
+
+Dynamic lighting alone measured 80.3 FPS off and 75.2 on in a separate run. For each new option, dynamic lighting stayed on. Every combination available at that stage ran twice in opposite orders after warm-up, counting 120 new world frames per sample. Each option’s estimate compares pooled frame times with the switch off and on across all stages that included it. These percentages do not add directly.
+
+| Options available | Combinations tested | All new options off | All available options on |
+|---|---:|---:|---:|
+| Sprite & weapon lighting | 2 | 72.6 FPS | 70.9 FPS |
+| Plus smooth distance lighting | 4 | 72.6 FPS | 66.7 FPS |
+| Plus texture-aware lighting | 8 | 73.4 FPS | 66.3 FPS |
+| Plus dynamic shadows | 16 | 70.3 FPS | 61.4 FPS |
 
 **Dynamic lighting** is experimental. This branch adapts the [21 light profiles from TFE's true colour renderer](https://github.com/TheForceEngine/TheForceEngine/blob/92cbdc3ec6ca75c90fed231c1ed50264b08dcc58/TheForceEngine/Definitions/lights.txt) and adds 19 projectile and explosion profiles. The renderer follows live objects, selects up to 12 lights and checks up to 16 connected sectors per light. It projects the light through open doorways and draws the affected surfaces with additive blending. Texture-aware lighting groups those draws by material. Try switching it on and off in front of the Secret Base hologram.
 
-The fixed-function pass approximates the shader's falloff with a texture atlas. Opaque world surfaces receive light. Sprite and weapon lighting is optional. Masked walls and 3D models do not receive it. Lights can bleed around corners and cast no shadows. No extra data files are needed.
+The fixed-function pass approximates the shader's falloff with a texture atlas. Opaque world surfaces receive light. Sprite and weapon lighting is optional. Masked walls and 3D models do not receive it. Dynamic shadows use the current wall and door geometry to clip the light, including above and below partially open doors. These are hard shadows. Sprites and 3D models do not cast shadows. A complex area may still show light leaks when it exceeds 16 sectors per light or 32 fragments per lit polygon. No extra data files are needed.
 
 **Bloom** starts off. It uses TFE's indexed emissive range (palette entries 1–31), a small depth-tested scene pass, a filtered downsample and an additive blend before the HUD. Intensity sets the added light and spread adjusts the filter radius. The shader-free approximation can miss fine lights and costs extra GPU time. Leave it off for the most consistent 60 Hz output.
 

@@ -192,12 +192,15 @@ void settings()
         }
     }
     if (g.pinedraGpu) {
+        ImGui::Separator();
+        ImGui::TextDisabled("Lighting    [estimated FPS cost]");
         ImGui::Checkbox("Smooth distance lighting  [Med]", &g.smoothLighting);
-        ImGui::Checkbox("Dynamic lighting", &g.dynamicLighting);
+        ImGui::Checkbox("Dynamic lighting  [Med]", &g.dynamicLighting);
         if (g.dynamicLighting) {
             ImGui::Indent();
             ImGui::Checkbox("Sprite & weapon lighting  [Low]", &g.lightActors);
-            ImGui::Checkbox("Texture-aware lighting  [Low]", &g.lightMaterials);
+            ImGui::Checkbox("Texture-aware lighting  [Med]", &g.lightMaterials);
+            ImGui::Checkbox("Dynamic shadows  [Low]", &g.lightShadows);
             ImGui::Unindent();
         }
         ImGui::Checkbox("Bloom", &g.bloomEnabled);
