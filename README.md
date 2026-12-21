@@ -119,7 +119,7 @@ Dynamic lighting alone measured 80.3 FPS off and 75.2 on in a separate run. For 
 | Plus texture-aware lighting | 8 | 73.4 FPS | 66.3 FPS |
 | Plus dynamic shadows | 16 | 70.3 FPS | 61.4 FPS |
 
-**Dynamic lighting** is experimental. This branch adapts the [21 light profiles from TFE's true colour renderer](https://github.com/TheForceEngine/TheForceEngine/blob/92cbdc3ec6ca75c90fed231c1ed50264b08dcc58/TheForceEngine/Definitions/lights.txt) and adds 19 projectile and explosion profiles. The renderer follows live objects, selects up to 12 lights and checks up to 16 connected sectors per light. It projects the light through open doorways and draws the affected surfaces with additive blending. Texture-aware lighting groups those draws by material. Try switching it on and off in front of the Secret Base hologram.
+**Dynamic lighting** is optional. Pinedra 3D adapts the [21 light profiles from TFE's true colour renderer](https://github.com/TheForceEngine/TheForceEngine/blob/92cbdc3ec6ca75c90fed231c1ed50264b08dcc58/TheForceEngine/Definitions/lights.txt) and adds 19 projectile and explosion profiles. The renderer follows live objects, selects up to 12 lights and checks up to 16 connected sectors per light. It projects the light through open doorways and draws the affected surfaces with additive blending. Texture-aware lighting groups those draws by material. Try switching it on and off in front of the Secret Base hologram.
 
 The fixed-function pass approximates the shader's falloff with a texture atlas. Opaque world surfaces receive light. Sprite and weapon lighting is optional. Masked walls and 3D models do not receive it. Dynamic shadows use the current wall and door geometry to clip the light, including above and below partially open doors. These are hard shadows. Sprites and 3D models do not cast shadows. A complex area may still show light leaks when it exceeds 16 sectors per light or 32 fragments per lit polygon. No extra data files are needed.
 
@@ -237,9 +237,7 @@ TFE_GPU_3D=1 bash port/test-gpu.sh
 
 If Zig is installed elsewhere, export ZIG with the absolute path to the executable and skip the pip step. The output is `build/darkforces-gpu-3d.zip`. For the software renderer tests, run `bash port/package-game.sh` and `bash port/test-game.sh` with unzip and Docker with ARMv7 emulation.
 
-On the local `experiment/dynamic-lighting` branch, first check out the matching local engine branch in `TheForceEngine/`. The experimental commit is unpublished. The public clone alone cannot supply it.
-
-For the published version, setup clones the [public Pinedra branch of The Force Engine](https://github.com/asturur/TheForceEngine/tree/pinedra-mister), checks out the commit pinned in `scripts/versions.sh` and verifies the Pinedra SDK 0.5.81 archive. No GitHub login is needed. The standalone build uses this repository's `port/` folder. Collection builds the platform sources in the engine fork directly.
+Setup clones the [public Pinedra branch of The Force Engine](https://github.com/asturur/TheForceEngine/tree/pinedra-mister), checks out the commit pinned in `scripts/versions.sh` and verifies the Pinedra SDK 0.5.81 archive. No GitHub login is needed. The standalone build uses this repository's `port/` folder. Collection builds the platform sources in the engine fork directly.
 
 For development use `TFE_GPU_3D=1 bash port/build-game.sh`. Keep engine changes on `pinedra-mister` and reserve `master` for upstream updates. After an engine change, update `TFE_PORT_REV` and run `bash scripts/export-tfe.sh` to refresh the reviewable diff against `TFE_REV`. Packaging checks the engine source against that diff.
 
