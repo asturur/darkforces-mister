@@ -78,6 +78,11 @@ inline uint32_t texel(const Profile& p, int x, int y) {
     return rgb;
 }
 
+inline uint32_t gradientWeight(float depth, float nearZ, float farZ) {
+    const float t=std::max(0.f,std::min(1.f,(depth-nearZ)/(farZ-nearZ)));
+    return 0xff000000u | uint32_t(255*t+.5f)*0x010101u;
+}
+
 // Limit overlapping contributions without clipping the brightest channel.
 inline uint32_t packTint(const float rgb[3]) {
     const float gain=190.f/(1.f+std::max(rgb[0],std::max(rgb[1],rgb[2])));

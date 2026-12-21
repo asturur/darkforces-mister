@@ -46,11 +46,12 @@ struct Material {
 #ifdef TFE_GPU_3D
     bool emissive = false;
     bool reflectance = false;
+    const uint8_t* farLight = nullptr; // drawing state, stripped before cache lookup
 #endif
     bool operator==(const Material& b) const {
         return image == b.image && light == b.light && w == b.w && h == b.h &&
 #ifdef TFE_GPU_3D
-               emissive == b.emissive && reflectance == b.reflectance &&
+               emissive == b.emissive && reflectance == b.reflectance && farLight == b.farLight &&
 #endif
                cell == b.cell && masked == b.masked && layout == b.layout;
     }
@@ -295,11 +296,39 @@ void submit(const Batch& b, const uint32_t* palette, bool emissive = false, cons
 #ifdef TFE_GPU_3D
     Material material = b.material;
     material.emissive = emissive;
+    const auto* farLight=material.farLight;
+    material.farLight=nullptr;
     bindMaterial(material,palette);
+    if (farLight) {
+        // Interpolate actual colormap rows. The palette's fullbright and
+        // transparent entries match at both ends, including custom maps.
+        glActiveTexture(GL_TEXTURE1);
+        glClientActiveTexture(GL_TEXTURE1);
+        glEnable(GL_TEXTURE_2D);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        glTexCoordPointer(2,GL_FLOAT,sizeof(Vertex),&v.s);
+        material.light=farLight;
+        bindMaterial(material,palette);
+        glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_COMBINE);
+        glTexEnvi(GL_TEXTURE_ENV,GL_COMBINE_RGB,GL_INTERPOLATE);
+        glTexEnvi(GL_TEXTURE_ENV,GL_SOURCE0_RGB,GL_TEXTURE);
+        glTexEnvi(GL_TEXTURE_ENV,GL_SOURCE1_RGB,GL_PREVIOUS);
+        glTexEnvi(GL_TEXTURE_ENV,GL_SOURCE2_RGB,GL_PRIMARY_COLOR);
+        glTexEnvi(GL_TEXTURE_ENV,GL_OPERAND2_RGB,GL_SRC_COLOR);
+        glTexEnvi(GL_TEXTURE_ENV,GL_COMBINE_ALPHA,GL_REPLACE);
+    }
 #else
     bindMaterial(b.material,palette);
 #endif
     glDrawElements(GL_TRIANGLES, int(b.indices.size()), GL_UNSIGNED_SHORT, b.indices.data());
+#ifdef TFE_GPU_3D
+    if (farLight) {
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+        glDisable(GL_TEXTURE_2D);
+        glClientActiveTexture(GL_TEXTURE0);
+        glActiveTexture(GL_TEXTURE0);
+    }
+#endif
 }
 
 void flushRun();

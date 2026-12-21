@@ -192,6 +192,7 @@ void settings()
         }
     }
     if (g.pinedraGpu) {
+        ImGui::Checkbox("Smooth distance lighting  [Med]", &g.smoothLighting);
         ImGui::Checkbox("Dynamic lighting", &g.dynamicLighting);
         if (g.dynamicLighting) {
             ImGui::Indent();

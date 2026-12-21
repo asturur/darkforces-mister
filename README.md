@@ -74,6 +74,7 @@ With **Pinedra 3D** selected, use **A** to toggle each option on CRT or HDMI. Cl
 | Mipmapping | Off | Uses smaller texture levels in the distance to reduce shimmer. |
 | Dynamic lighting | Off | Casts coloured light on opaque walls, floors and ceilings. Works independently of bloom. |
 | Sprite & weapon lighting | Off | Nearby lights tint sprites and the weapon. Fullbright colours stay unchanged. |
+| Smooth distance lighting | Off | Blends original colormap rows with distance. Works independently of dynamic lighting. |
 
 Try mipmapping alone to keep nearby surfaces pixelated. Both texture options apply to opaque world surfaces, textured models and the sky. Sprites, cutouts, signs, weapons, HUD, crosshair and menus keep their original sampling.
 
@@ -81,9 +82,11 @@ Try mipmapping alone to keep nearby surfaces pixelated. Both texture options app
 
 **Crosshair** starts on with a green sight. Choose one of TFE's 18 patterns and adjust size, colour and opacity. The game hides the sight for native menus, the automap and the PDA.
 
-The bracketed labels estimate the FPS cost at 960 × 720 with 2× MSAA, mipmaps and bloom enabled, with VSync off. Low means under 5% fewer frames per second, Med means 5–12% and High means more than 12%. The scene and number of lights matter. Measurements use the animated Secret Base projector room, with dynamic lighting on. Each configuration runs twice in opposite orders after warm-up, counting 120 fresh world frames each time. The three indented effects require Dynamic lighting. Their saved choices survive turning the parent off.
+The bracketed labels estimate the FPS cost at 960 × 720 with 2× MSAA, mipmaps and bloom enabled, with VSync off. Low means under 5% fewer frames per second, Med means 5–12% and High means more than 12%. The scene and number of lights matter. Measurements use the animated Secret Base projector room, with dynamic lighting on. Each configuration runs twice in opposite orders after warm-up, counting 120 fresh world frames each time. The indented effects require Dynamic lighting. Their saved choices survive turning the parent off.
 
 Sprite and weapon lighting measured 72.6 FPS off and 70.9 FPS on. This view had one lit sprite. The weapon was out of range.
+
+Smooth distance lighting gave 69.6 FPS alone and 66.7 with sprite and weapon lighting, versus 72.6 with both off. The average cost across paired combinations was 7.6%.
 
 **Dynamic lighting** is experimental. This branch adapts the [21 light profiles from TFE's true colour renderer](https://github.com/TheForceEngine/TheForceEngine/blob/92cbdc3ec6ca75c90fed231c1ed50264b08dcc58/TheForceEngine/Definitions/lights.txt) and adds 19 projectile and explosion profiles. The renderer follows live objects, selects up to 12 lights and checks up to 16 connected sectors per light. It projects the light through open doorways and draws the affected surfaces in one additive pass. Try switching it on and off in front of the Secret Base hologram.
 

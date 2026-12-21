@@ -7,6 +7,9 @@
 static void testLights()
 {
     using namespace PinedraLights;
+    assert(gradientWeight(3,4,8)==0xff000000u);
+    assert(gradientWeight(6,4,8)==0xff808080u);
+    assert(gradientWeight(10,4,8)==0xffffffffu);
     const float none[]={0,0,0}, red[]={1,0,0}, overlap[]={4,2,0};
     assert(!packTint(none) && packTint(red)==0xff00005fu);
     assert(packTint(overlap)==0xff004c98u);

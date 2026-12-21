@@ -395,13 +395,34 @@ void emitMask(const Material& material, const Point* points, int n) {
 // floor triangles then agree on illumination at the shared edge.
 float breaks[160];
 int breakCount;
-void lightBreaks() {
+bool smoothLighting;
+void lightBreaks(bool smooth) {
+    smoothLighting=smooth;
+    if (smooth) {
+        // Sample the short headlamp ramp more densely than distant fog.
+        breakCount=0;
+        for (int i=1;i<=8;++i) breaks[breakCount++]=4.f*i;
+        for (int i=3;i<=22;++i) breaks[breakCount++]=16.f*i;
+        return;
+    }
     breakCount=0;
     for (int i=1;i<128;++i) {
         if (i==64 || (s_lightSourceRamp && s_lightSourceRamp[i]!=s_lightSourceRamp[i-1]))
             breaks[breakCount++]=i*.25f;
     }
     for (int i=2;i<=22;++i) breaks[breakCount++]=16.f*i;
+}
+
+void emitGradient(Material m, const Point* points, int n, float nearZ, float farZ, const u8* farLight) {
+    if (n<3) return;
+    if (!farLight || m.light==farLight) return emit(m,points,n);
+    m.farLight=farLight;
+    auto& batch=batchFor(m,n);
+    const auto first=batch.vertices.size();
+    appendPolygon(batch,points,n);
+    for (int i=0;i<n;++i)
+        batch.vertices[first+i].color=gradientWeight(depth(points[i].p),nearZ,farZ);
+    triangles+=n-2;
 }
 
 void surface(Material material, const Point* points, int n, int light) {
@@ -412,17 +433,32 @@ void surface(Material material, const Point* points, int n, int light) {
         z0=std::min(z,z0);
         z1=std::max(z,z1);
     }
-    material.light=RClassic_Float::computeLighting(z0,light);
+    int start=0;
+    float nearZ=0;
+    if (smoothLighting) {
+        while (start<breakCount && breaks[start]<=z0) nearZ=breaks[start++];
+    }
+    material.light=RClassic_Float::computeLighting(smoothLighting ? nearZ : z0,light);
     const Vec3f d=s_cameraDir;
     const float eye=d.x*s_cameraPos.x+d.y*s_cameraPos.y+d.z*s_cameraPos.z;
     int side=0;
-    for (int i=0;i<breakCount && breaks[i]<z1;++i) {
+    for (int i=start;i<breakCount;++i) {
         float z=breaks[i];
         if (z<=z0) continue;
         auto next=RClassic_Float::computeLighting(z,light);
-        if (next==material.light) continue;
+        if (z>=z1) {
+            if (smoothLighting) return emitGradient(material,points,n,nearZ,z,next);
+            break;
+        }
+        if (next==material.light && (!smoothLighting ||
+            (i+1<breakCount && RClassic_Float::computeLighting(breaks[i+1],light)==next))) {
+            nearZ=z;
+            continue;
+        }
         int count=clip(points,n,sides[2],{-d.x,-d.y,-d.z,eye+z});
-        if (count>=3) emit(material,sides[2],count);
+        if (smoothLighting) emitGradient(material,sides[2],count,nearZ,z,next);
+        else if (count>=3) emit(material,sides[2],count);
+        nearZ=z;
         n=clip(points,n,sides[side],{d.x,d.y,d.z,-eye-z});
         if (n<3) return;
         points=sides[side];
@@ -713,7 +749,7 @@ bool drawWorld3D(RSector* sector) {
     actorCount=0;
     lightActors=lightCount && g.lightActors;
     weaponTint=actorTint(sector,s_cameraPos,nullptr);
-    lightBreaks();
+    lightBreaks(g.smoothLighting);
     pinedra_traverseScene(sector);
     if (skyTexture) {
         frustum_push(*frustum_getFront());
