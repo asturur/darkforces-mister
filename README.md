@@ -90,6 +90,18 @@ The indented options require **Dynamic lighting**. Disabling it preserves the in
 
 The estimates use the animated Secret Base projector room at 960 × 720, with 2× MSAA, mipmaps, bloom and uncapped output. Low means under 5% fewer FPS, Med means 5–12% and High means more than 12%. The scene and number of lights matter. In particular, the weapon was outside the light radius and one sprite received light in the timed view.
 
+After optimization, two 1,000-frame samples per setting gave these uncapped rates in the same scene. Dynamic lighting stayed on in both columns. The four switches remain independent. They share polygon clipping, and unchanged light sources reuse their portal traversal and shadow planes. Movement, changes to sector geometry and loading a save refresh the relevant data.
+
+| Renderer | Four options off | Four options on |
+|---|---:|---:|
+| Before optimization | 74.6 FPS | 63.6 FPS |
+| Shared clipping and distance calculations | 76.2 FPS | 66.3 FPS |
+| With light and sector caches | 77.6 FPS | 67.7 FPS |
+
+With all four enabled and VSync on, the optimized build repeated 6 of 1,198 HDMI refreshes in 20 seconds. The earlier build repeated 12 of 1,199. Results vary with the scene and system load. The labels below come from the original testing. A shorter sweep of all 16 combinations after optimization gave the same cost categories.
+
+#### Original feature measurements
+
 | Option | Estimated cost | FPS reduction |
 |---|---|---:|
 | Dynamic lighting alone | Med | 6.3% |

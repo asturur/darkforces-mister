@@ -46,14 +46,21 @@ struct Material {
 #ifdef TFE_GPU_3D
     bool emissive = false;
     bool reflectance = false;
-    const uint8_t* farLight = nullptr; // drawing state, stripped before cache lookup
+    const uint8_t* farLight = nullptr; // drawing state only
 #endif
-    bool operator==(const Material& b) const {
+    bool sameTexture(const Material& b) const {
         return image == b.image && light == b.light && w == b.w && h == b.h &&
 #ifdef TFE_GPU_3D
-               emissive == b.emissive && reflectance == b.reflectance && farLight == b.farLight &&
+               emissive == b.emissive && reflectance == b.reflectance &&
 #endif
                cell == b.cell && masked == b.masked && layout == b.layout;
+    }
+    bool operator==(const Material& b) const {
+#ifdef TFE_GPU_3D
+        return sameTexture(b) && farLight==b.farLight;
+#else
+        return sameTexture(b);
+#endif
     }
 };
 struct Vertex {
@@ -159,6 +166,7 @@ unsigned& textureHint(const Material& m) {
     uintptr_t key = (uintptr_t(m.image)>>2) ^ (uintptr_t(m.cell)>>2) ^ (uintptr_t(m.light)>>8);
 #ifdef TFE_GPU_3D
     if (m.emissive) key ^= 0x251;
+    if (m.reflectance) key ^= 0x135;
 #endif
     return textureHints[((key*2654435761u) >> 22) & 1023];
 }
@@ -178,9 +186,9 @@ void bindMaterial(const Material& m, const uint32_t* palette) {
     const int n = w*h;
     ++textureClock;
     unsigned& hint = textureHint(m);
-    if (hint>=textures.size() || !(textures[hint].material==m)) {
+    if (hint>=textures.size() || !textures[hint].material.sameTexture(m)) {
         hint=0;
-        while (hint<textures.size() && !(textures[hint].material==m)) ++hint;
+        while (hint<textures.size() && !textures[hint].material.sameTexture(m)) ++hint;
     }
     if (hint<textures.size()) {
         auto& t=textures[hint];
@@ -297,7 +305,6 @@ void submit(const Batch& b, const uint32_t* palette, bool emissive = false, cons
     Material material = b.material;
     material.emissive = emissive;
     const auto* farLight=material.farLight;
-    material.farLight=nullptr;
     bindMaterial(material,palette);
     if (farLight) {
         // Interpolate actual colormap rows. The palette's fullbright and
@@ -309,13 +316,6 @@ void submit(const Batch& b, const uint32_t* palette, bool emissive = false, cons
         glTexCoordPointer(2,GL_FLOAT,sizeof(Vertex),&v.s);
         material.light=farLight;
         bindMaterial(material,palette);
-        glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_COMBINE);
-        glTexEnvi(GL_TEXTURE_ENV,GL_COMBINE_RGB,GL_INTERPOLATE);
-        glTexEnvi(GL_TEXTURE_ENV,GL_SOURCE0_RGB,GL_TEXTURE);
-        glTexEnvi(GL_TEXTURE_ENV,GL_SOURCE1_RGB,GL_PREVIOUS);
-        glTexEnvi(GL_TEXTURE_ENV,GL_SOURCE2_RGB,GL_PRIMARY_COLOR);
-        glTexEnvi(GL_TEXTURE_ENV,GL_OPERAND2_RGB,GL_SRC_COLOR);
-        glTexEnvi(GL_TEXTURE_ENV,GL_COMBINE_ALPHA,GL_REPLACE);
     }
 #else
     bindMaterial(b.material,palette);

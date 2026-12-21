@@ -2776,6 +2776,61 @@ index 9dbe5144f61190fcc01c3d5b587f02eb7c09f9c8..d6ae5b23454e6bfdb43a8ef5ad71a362
  		// Preserve the original smoothDeltaTime option
  		// Disable useSmoothDeltaTime for now.
  		// TODO: Add a new version that allows this setting?
+diff --git a/TheForceEngine/TFE_Jedi/Level/rsector.cpp b/TheForceEngine/TFE_Jedi/Level/rsector.cpp
+index 7a138e4a3e6ef0bb225030a6ab08b41551476c90..9ccdb28e57024f3de11012dde08a0fdb4e5d2964 100644
+--- a/TheForceEngine/TFE_Jedi/Level/rsector.cpp
++++ b/TheForceEngine/TFE_Jedi/Level/rsector.cpp
+@@ -2,6 +2,9 @@
+ #include <cstring>
+ 
+ #include "rsector.h"
++#ifdef TFE_GPU_3D
++#include <PinedraGpu.h>
++#endif
+ #include "rwall.h"
+ #include "robject.h"
+ #include "level.h"
+@@ -57,6 +60,9 @@ namespace TFE_Jedi
+ 
+ 	void sector_setupWallDrawFlags(RSector* sector)
+ 	{
++#ifdef TFE_GPU_3D
++		PinedraGpu::invalidateLightGeometry(false); // adjoin change
++#endif
+ 		RWall* wall = sector->walls;
+ 		for (s32 w = 0; w < sector->wallCount; w++, wall++)
+ 		{
+@@ -150,6 +156,9 @@ namespace TFE_Jedi
+ 		// Adjust sector heights.
+ 		sector->ceilingHeight += ceilOffset;
+ 		sector->floorHeight += floorOffset;
++#ifdef TFE_GPU_3D
++		if (floorOffset || ceilOffset) PinedraGpu::invalidateLightGeometry(false);
++#endif
+ 		sector->secHeight += secondHeightOffset;
+ 
+ 		// Update wall data.
+@@ -213,6 +222,9 @@ namespace TFE_Jedi
+ 		sector->boundsMax.x = maxX;
+ 		sector->boundsMin.z = minZ;
+ 		sector->boundsMax.z = maxZ;
++#ifdef TFE_GPU_3D
++		PinedraGpu::invalidateLightGeometry(true);
++#endif
+ 	}
+ 
+ 	fixed16_16 sector_getMaxObjectHeight(RSector* sector)
+@@ -396,6 +408,10 @@ namespace TFE_Jedi
+ 			{
+ 				list = (SecObject**)level_alloc(sizeof(SecObject*) * 5);
+ 				sector->objectList = list;
++#ifdef TFE_GPU_3D
++				// Also runs on save restoration. A previously empty sector can now emit light.
++				PinedraGpu::invalidateLightGeometry(true);
++#endif
+ 			}
+ 			else
+ 			{
 diff --git a/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rflatFloat.cpp b/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rflatFloat.cpp
 index 966c3d74613f4a84421bf70f98171cccb9da9f19..9bc9d3ff6039fd7c41673b7593e6224172a3c399 100644
 --- a/TheForceEngine/TFE_Jedi/Renderer/RClassic_Float/rflatFloat.cpp

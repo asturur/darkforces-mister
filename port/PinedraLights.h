@@ -111,6 +111,9 @@ struct ShadowPlane {
 };
 struct Shadow {
     ShadowPlane planes[5];
+    void toWorld(float x,float y,float z) {
+        for (auto& p : planes) p.w-=p.x*x+p.y*y+p.z*z;
+    }
     bool contains(float x,float y,float z) const {
         for (const auto& plane : planes) if (plane.distance(x,y,z)<0) return false;
         return true;

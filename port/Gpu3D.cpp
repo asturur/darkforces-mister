@@ -40,30 +40,54 @@ struct Point {
     float s, t;
 };
 
-// Sutherland-Hodgman in world space replaces gl_ClipDistance. A clipped
-// convex polygon gains at most one vertex for each additional plane.
-int clip(const Point* in, int n, Point* out, const Vec4f& plane) {
-    auto dist = [&](const Point& v) { return frustum_planeDist(&plane,&v.p); };
-    Point a = in[n-1];
-    float da = dist(a);
-    int count = 0;
-    for (int i=0; i<n; ++i) {
-        const Point& b = in[i];
-        const float db = dist(b);
-        if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
-            const float t = da/(da-db);
-            if (count>=maxPoints) return 0;
-            out[count++] = {{a.p.x+t*(b.p.x-a.p.x), a.p.y+t*(b.p.y-a.p.y), a.p.z+t*(b.p.z-a.p.z)},
-                            a.s+t*(b.s-a.s), a.t+t*(b.t-a.t)};
-        }
-        if (db >= 0) {
-            if (count>=maxPoints) return 0;
-            out[count++] = b;
-        }
-        a = b;
-        da = db;
+template<class Plane>
+inline float planeDistance(const Plane& plane, const Vec3f& p) {
+    return plane.x*p.x + plane.y*p.y + plane.z*p.z + plane.w;
+}
+
+// This renderer has a single geometry producer. Reuse its scratch space
+// for the distances. Keep the original polygon when no vertex is clipped.
+// Bands and shadow cuts need both halves, with identical seam vertices.
+struct Cut { int inside, outside; };
+template<bool split,class Plane>
+Cut clipPlane(const Point*& in, int n, Point (&work)[2][maxPoints],
+              const Plane& plane, Point* outside=nullptr) {
+    static float dist[maxPoints];
+    int negative=0;
+    for (int i=0;i<n;++i) {
+        dist[i]=planeDistance(plane,in[i].p);
+        negative+=dist[i]<0;
     }
-    return count;
+    if (!negative) return {n,0};
+    if (negative==n) {
+        if (split) std::copy_n(in,n,outside);
+        return {0,split ? n : 0};
+    }
+    Point* out=work[in==work[0]];
+    int kept=0,rejected=0;
+    for (int i=0,j=n-1;i<n;j=i++) {
+        const Point& a=in[j];
+        const Point& b=in[i];
+        const float da=dist[j], db=dist[i];
+        if ((da<0 && db>0) || (da>0 && db<0)) {
+            if (kept==maxPoints || (split && rejected==maxPoints)) return {0,0};
+            const float t=da/(da-db);
+            const Point edge={{a.p.x+t*(b.p.x-a.p.x),a.p.y+t*(b.p.y-a.p.y),a.p.z+t*(b.p.z-a.p.z)},
+                              a.s+t*(b.s-a.s),a.t+t*(b.t-a.t)};
+            out[kept++]=edge;
+            if (split) outside[rejected++]=edge;
+        }
+        if (db>=0) {
+            if (kept==maxPoints) return {0,0};
+            out[kept++]=b;
+        }
+        if (split && db<=0) {
+            if (rejected==maxPoints) return {0,0};
+            outside[rejected++]=b;
+        }
+    }
+    in=out;
+    return {kept,rejected};
 }
 
 float depth(const Vec3f& v) {
@@ -93,6 +117,13 @@ void appendPolygon(Batch& batch, const Point* points, int n) {
 
 using namespace PinedraLights;
 std::unordered_map<const void*,int> lightProfiles;
+unsigned geometryVersion=1;
+bool rebuildNearby=true;
+}
+
+void invalidateLightGeometry(bool boundsChanged) {
+    ++geometryVersion;
+    if (boundsChanged) rebuildNearby=true;
 }
 
 void registerLightAsset(const void* asset,const char* name) {
@@ -130,6 +161,16 @@ struct LitSurface {
 };
 bool lightMaterials, lightShadows;
 std::vector<Shadow> shadows[maxLights];
+// The same sector mask and world-space shadow planes can be reused as
+// the camera moves. Keep sector indices only, never pointers into a save.
+struct LightReach {
+    unsigned version, count;
+    int sectors[maxLightSectors];
+    Vec3f pos;
+    float radius;
+    bool shadowed;
+};
+LightReach reach[maxLights];
 std::vector<std::array<float,2>> surfaceUV;
 std::vector<LitSurface> litSurfaces;
 GLuint lightAtlas;
@@ -141,7 +182,7 @@ uint32_t weaponTint;
 // Like TFE's handleLightingSprite, sample at the billboard centre. Use the
 // unclipped centre so a sprite seen through two portals has one colour.
 uint32_t actorTint(const RSector* sector, Vec3f pos, const void* owner) {
-    if (!lightActors || !sector || unsigned(sector->index)>=sectorLights.size()) return 0;
+    if (!sector || unsigned(sector->index)>=sectorLights.size()) return 0;
     float rgb[3]={};
     unsigned bits=sectorLights[sector->index];
     while (bits) {
@@ -154,7 +195,7 @@ uint32_t actorTint(const RSector* sector, Vec3f pos, const void* owner) {
         const float d2=dx*dx+dy*dy+dz*dz;
         if (d2>=p.radius*p.radius) continue;
         if (lightShadows && std::any_of(shadows[k].begin(),shadows[k].end(),
-            [&](const Shadow& shadow){return shadow.contains(-dx,-dy,-dz);})) continue;
+            [&](const Shadow& shadow){return shadow.contains(pos.x,pos.y,pos.z);})) continue;
         const float f=falloff(std::sqrt(d2),p.inner,p.radius);
         const float a=l.intensity*p.amp*attenuation(f);
         for (int c=0;c<3;++c) rgb[c]+=a*(p.center[c]+f*(p.edge[c]-p.center[c]));
@@ -192,25 +233,38 @@ void propagate(unsigned index) {
     const auto& pos=light.pos;
     const float radius=profiles[light.profile].radius;
     const uint16_t bit=uint16_t(1u<<index);
-    const RSector* queue[maxLightSectors]={light.sector};
+    auto& cache=reach[index];
+    if (cache.version==geometryVersion && cache.count &&
+        cache.sectors[0]==light.sector->index && cache.shadowed==lightShadows &&
+        cache.radius==radius && cache.pos.x==pos.x && cache.pos.y==pos.y && cache.pos.z==pos.z) {
+        for (unsigned i=0;i<cache.count;++i) sectorLights[cache.sectors[i]]|=bit;
+        return;
+    }
+    cache.version=geometryVersion;
+    cache.pos=pos;
+    cache.radius=radius;
+    cache.shadowed=lightShadows;
+    cache.sectors[0]=light.sector->index;
     sectorLights[light.sector->index] |= bit;
-    unsigned count=1;
+    unsigned& count=cache.count;
+    count=1;
     if (lightShadows) shadows[index].clear();
     for (unsigned i=0;i<count;++i) {
-        const auto* sector=queue[i];
+        const auto* sector=&s_levelState.sectors[cache.sectors[i]];
+        const float ceil=fixed16ToFloat(sector->ceilingHeight)-pos.y;
+        const float floor=fixed16ToFloat(sector->floorHeight)-pos.y;
         for (int k=0;k<sector->wallCount;++k) {
             const RWall& w=sector->walls[k];
             const RSector* next=w.nextSector;
             if (lightShadows) {
-                // Rebuild from current wall endpoints and heights. Moving
-                // doors, elevators and projectiles never reuse stale bounds.
-                const float ceil=fixed16ToFloat(sector->ceilingHeight)-pos.y;
-                const float floor=fixed16ToFloat(sector->floorHeight)-pos.y;
                 auto cast=[&](float lo,float hi) {
                     Shadow volume;
                     if (volume.build(fixed16ToFloat(w.w0->x)-pos.x,fixed16ToFloat(w.w0->z)-pos.z,
                                      fixed16ToFloat(w.w1->x)-pos.x,fixed16ToFloat(w.w1->z)-pos.z,
-                                     lo,hi,radius)) shadows[index].push_back(volume);
+                                     lo,hi,radius)) {
+                        volume.toWorld(pos.x,pos.y,pos.z);
+                        shadows[index].push_back(volume);
+                    }
                 };
                 if (!next || next->ceilingHeight>=next->floorHeight) cast(ceil,floor);
                 else {
@@ -225,7 +279,7 @@ void propagate(unsigned index) {
             if (!reaches(fixed16ToFloat(w.w0->x)-pos.x,fixed16ToFloat(w.w0->z)-pos.z,
                          fixed16ToFloat(w.w1->x)-pos.x,fixed16ToFloat(w.w1->z)-pos.z,top,bottom,radius)) continue;
             sectorLights[next->index] |= bit;
-            queue[count++]=next;
+            cache.sectors[count++]=next->index;
             if (!lightShadows && count==maxLightSectors) return;
         }
     }
@@ -242,10 +296,27 @@ void collectLights(bool enabled) {
     if (!enabled || lightProfiles.empty()) return;
     sectorLights.assign(s_levelState.sectorCount,0);
     constexpr float range=96, fadeStart=72;
-    for (unsigned i=0;i<s_levelState.sectorCount;++i) {
+    // Keep an extra border around the camera. Any sector which can enter
+    // range before the next rebuild is in this list, even after a teleport.
+    static std::vector<unsigned> nearby;
+    static float anchorX,anchorZ;
+    constexpr float border=24;
+    if (rebuildNearby || std::abs(s_cameraPos.x-anchorX)>border || std::abs(s_cameraPos.z-anchorZ)>border) {
+        nearby.clear();
+        anchorX=s_cameraPos.x;
+        anchorZ=s_cameraPos.z;
+        for (unsigned i=0;i<s_levelState.sectorCount;++i) {
+            const RSector& room=s_levelState.sectors[i];
+            if (room.objectCapacity && fixed16ToFloat(room.boundsMin.x)<=anchorX+range+border &&
+                fixed16ToFloat(room.boundsMax.x)>=anchorX-range-border &&
+                fixed16ToFloat(room.boundsMin.z)<=anchorZ+range+border &&
+                fixed16ToFloat(room.boundsMax.z)>=anchorZ-range-border) nearby.push_back(i);
+        }
+        rebuildNearby=false;
+    }
+    for (unsigned i : nearby) {
         RSector& sector=s_levelState.sectors[i];
         if (!sector.objectCount || unsigned(sector.index)>=sectorLights.size()) continue;
-        // Reject distant rooms before looking up any of their assets.
         if (fixed16ToFloat(sector.boundsMin.x)>s_cameraPos.x+range ||
             fixed16ToFloat(sector.boundsMax.x)<s_cameraPos.x-range ||
             fixed16ToFloat(sector.boundsMin.z)>s_cameraPos.z+range ||
@@ -300,13 +371,8 @@ void clipShadows(unsigned lightIndex,const Point* polygon,int n,Emit emitPiece) 
     static Point work[2][maxPoints],outside[maxPoints];
     pieces[0].assign(polygon,polygon+n);
     unsigned used=1;
-    const Vec3f pos=lights[lightIndex].pos;
     for (const Shadow& shadow : shadows[lightIndex]) {
-        Vec4f planes[5];
-        for (int i=0;i<5;++i) {
-            const auto& p=shadow.planes[i];
-            planes[i]={p.x,p.y,p.z,p.w-(p.x*pos.x+p.y*pos.y+p.z*pos.z)};
-        }
+        const auto& planes=shadow.planes;
         // New pieces are outside this volume. Only visit the original set.
         for (int j=int(used)-1;j>=0;--j) {
             const auto& piece=pieces[j];
@@ -314,7 +380,7 @@ void clipShadows(unsigned lightIndex,const Point* polygon,int n,Emit emitPiece) 
             for (const auto& plane : planes) {
                 bool inside=false;
                 for (const auto& v : piece)
-                    if (frustum_planeDist(&plane,&v.p)>0) { inside=true; break; }
+                    if (planeDistance(plane,v.p)>0) { inside=true; break; }
                 if (!inside) { disjoint=true; break; }
             }
             if (disjoint) continue;
@@ -323,13 +389,13 @@ void clipShadows(unsigned lightIndex,const Point* polygon,int n,Emit emitPiece) 
             const unsigned start=used;
             for (int i=0;i<5 && count>=3;++i) {
                 const auto& p=planes[i];
-                int out=clip(in,count,outside,{-p.x,-p.y,-p.z,-p.w});
+                const Cut cut=clipPlane<true>(in,count,work,p,outside);
+                count=cut.inside;
+                const int out=cut.outside;
                 if (out>=3) {
                     if (used==pieces.size()) { count=0; break; }
                     pieces[used++].assign(outside,outside+out);
                 }
-                count=clip(in,count,work[i&1],p);
-                in=work[i&1];
             }
             if (count<3) {
                 used=start; // no intersection or out of space, keep original
@@ -375,6 +441,10 @@ void projectLights(const Material& material,const RSector& sector,const Point* p
         const auto& p=profiles[light.profile];
         const float h=(dot(normal,light.pos)-plane)*sideSign;
         if (h<-.05f || h>=p.radius) continue;
+        const float strength=light.intensity*attenuation(falloff(h,p.inner,p.radius));
+        // A mid-grey surface should reflect roughly the untextured intensity.
+        const unsigned value=unsigned((lightMaterials ? 250 : 125)*strength+.5f);
+        if (!value) continue;
         const float radius=std::sqrt(p.radius*p.radius-h*h);
         const float x=dot(light.pos,u),y=dot(light.pos,v);
         const Vec4f bounds[]={{u.x,u.y,u.z,radius-x},{-u.x,-u.y,-u.z,radius+x},
@@ -382,14 +452,9 @@ void projectLights(const Material& material,const RSector& sector,const Point* p
         const Point* in=polygon;
         int count=n;
         for (int b=0;b<4 && count>=3;++b) {
-            count=clip(in,count,work[b&1],bounds[b]);
-            in=work[b&1];
+            count=clipPlane<false>(in,count,work,bounds[b]).inside;
         }
-        if (count<3 || illumination.vertices.size()+count>65536) continue;
-        const float strength=light.intensity*attenuation(falloff(h,p.inner,p.radius));
-        // A mid-grey surface should reflect roughly the untextured intensity.
-        const unsigned value=unsigned((lightMaterials ? 250 : 125)*strength+.5f);
-        if (!value) continue;
+        if (count<3) continue;
         const float s=(light.profile%columns+.5f)/columns;
         const float t=(light.profile/columns+.5f)/columns;
         const float scale=(tile-2)/(2.f*side*radius);
@@ -516,6 +581,12 @@ int breakCount;
 bool smoothLighting;
 void lightBreaks(bool smooth) {
     smoothLighting=smooth;
+    static bool lastSmooth=false, valid=false;
+    static u8 lastRamp[128];
+    if (valid && smooth==lastSmooth && (smooth ||
+        (s_lightSourceRamp && !memcmp(lastRamp,s_lightSourceRamp,sizeof(lastRamp))))) return;
+    valid=smooth || s_lightSourceRamp;
+    lastSmooth=smooth;
     if (smooth) {
         // Sample the short headlamp ramp more densely than distant fog.
         breakCount=0;
@@ -523,6 +594,7 @@ void lightBreaks(bool smooth) {
         for (int i=3;i<=22;++i) breaks[breakCount++]=16.f*i;
         return;
     }
+    if (s_lightSourceRamp) memcpy(lastRamp,s_lightSourceRamp,sizeof(lastRamp));
     breakCount=0;
     for (int i=1;i<128;++i) {
         if (i==64 || (s_lightSourceRamp && s_lightSourceRamp[i]!=s_lightSourceRamp[i-1]))
@@ -543,8 +615,9 @@ void emitGradient(Material m, const Point* points, int n, float nearZ, float far
     triangles+=n-2;
 }
 
+template<bool smooth>
 void surface(Material material, const Point* points, int n, int light) {
-    static Point sides[3][maxPoints];
+    static Point sides[2][maxPoints], nearSide[maxPoints];
     float z0=depth(points[0].p), z1=z0;
     for (int i=1;i<n;++i) {
         float z=depth(points[i].p);
@@ -552,35 +625,36 @@ void surface(Material material, const Point* points, int n, int light) {
         z1=std::max(z,z1);
     }
     int start=0;
-    float nearZ=0;
-    if (smoothLighting) {
-        while (start<breakCount && breaks[start]<=z0) nearZ=breaks[start++];
-    }
-    material.light=RClassic_Float::computeLighting(smoothLighting ? nearZ : z0,light);
+    while (start<breakCount && breaks[start]<=z0) ++start;
+    float nearZ=start ? breaks[start-1] : 0;
+    material.light=RClassic_Float::computeLighting(smooth ? nearZ : z0,light);
     const Vec3f d=s_cameraDir;
     const float eye=d.x*s_cameraPos.x+d.y*s_cameraPos.y+d.z*s_cameraPos.z;
-    int side=0;
+    const u8* lookAhead=nullptr;
+    bool cached=false;
     for (int i=start;i<breakCount;++i) {
-        float z=breaks[i];
-        if (z<=z0) continue;
-        auto next=RClassic_Float::computeLighting(z,light);
-        if (z>=z1) {
-            if (smoothLighting) return emitGradient(material,points,n,nearZ,z,next);
-            break;
+        const float z=breaks[i];
+        if (!smooth && z>=z1) break;
+        const u8* next=(smooth && cached) ? lookAhead : RClassic_Float::computeLighting(z,light);
+        if (smooth && z>=z1) return emitGradient(material,points,n,nearZ,z,next);
+        cached=false;
+        if (next==material.light) {
+            if (!smooth || i+1==breakCount) continue;
+            // Keep the start of a gradient at the last equal sample.
+            // Null is a valid (full brightness) light row.
+            lookAhead=RClassic_Float::computeLighting(breaks[i+1],light);
+            cached=true;
+            if (next==lookAhead) {
+                nearZ=z;
+                continue;
+            }
         }
-        if (next==material.light && (!smoothLighting ||
-            (i+1<breakCount && RClassic_Float::computeLighting(breaks[i+1],light)==next))) {
-            nearZ=z;
-            continue;
-        }
-        int count=clip(points,n,sides[2],{-d.x,-d.y,-d.z,eye+z});
-        if (smoothLighting) emitGradient(material,sides[2],count,nearZ,z,next);
-        else if (count>=3) emit(material,sides[2],count);
+        const Cut cut=clipPlane<true>(points,n,sides,Vec4f{d.x,d.y,d.z,-eye-z},nearSide);
+        if (smooth) emitGradient(material,nearSide,cut.outside,nearZ,z,next);
+        else if (cut.outside>=3) emit(material,nearSide,cut.outside);
         nearZ=z;
-        n=clip(points,n,sides[side],{d.x,d.y,d.z,-eye-z});
+        n=cut.inside;
         if (n<3) return;
-        points=sides[side];
-        side^=1;
         material.light=next;
     }
     emit(material,points,n);
@@ -591,10 +665,8 @@ bool polygon(Material material, const Point* points, int n, int light=0, bool fu
     static Point work[2][maxPoints];
     const Frustum* f = frustum_getBack();
     for (unsigned i=0;i<f->planeCount;++i) {
-        Point* out = work[i&1];
-        n = clip(points,n,out,f->planes[i]);
+        n=clipPlane<false>(points,n,work,f->planes[i]).inside;
         if (n<3) return false;
-        points=out;
     }
     if (tint) {
         auto& batch=batchFor(material,n,actorBatches,actorCount,actorCurrent);
@@ -605,7 +677,8 @@ bool polygon(Material material, const Point* points, int n, int light=0, bool fu
     if (lightCount && receiver && !material.masked) projectLights(material,*receiver,points,n,horizontal);
     if (maskGeometry && material.layout!=Layout::Sky) emitMask(material,points,n);
     if (distanceBands && !full) {
-        surface(material,points,n,light);
+        if (smoothLighting) surface<true>(material,points,n,light);
+        else surface<false>(material,points,n,light);
         return true;
     }
     if (!full) {
@@ -844,8 +917,11 @@ void billboard(const SpriteDrawFrame& f) {
     Point q[]={{{f.c0.x,top,f.c0.z},u(f.c0),v},{{f.c1.x,top,f.c1.z},u(f.c1),v},
                {{f.c1.x,bot,f.c1.z},u(f.c1),0},{{f.c0.x,bot,f.c0.z},u(f.c0),0}};
     ambient(floor16(f.curSector->ambient));
-    const Vec3f centre={(f.v0.x+f.v1.x)*.5f,(top+bot)*.5f,(f.v0.z+f.v1.z)*.5f};
-    const uint32_t tint=f.fullbright ? 0 : actorTint(f.curSector,centre,f.objPtr);
+    uint32_t tint=0;
+    if (lightActors && !f.fullbright) {
+        const Vec3f centre={(f.v0.x+f.v1.x)*.5f,(top+bot)*.5f,(f.v0.z+f.v1.z)*.5f};
+        tint=actorTint(f.curSector,centre,f.objPtr);
+    }
     if (polygon({static_cast<const u8*>(f.basePtr),nullptr,w,h,cell,true},q,4,0,f.fullbright,false,nullptr,false,tint)) {
         ++sprites;
         target(f.objPtr);
@@ -868,7 +944,7 @@ bool drawWorld3D(RSector* sector) {
     actorCount=0;
     lightActors=lightCount && g.lightActors;
     lightMaterials=lightCount && g.lightMaterials;
-    weaponTint=actorTint(sector,s_cameraPos,nullptr);
+    weaponTint=lightActors ? actorTint(sector,s_cameraPos,nullptr) : 0;
     lightBreaks(g.smoothLighting);
     pinedra_traverseScene(sector);
     if (skyTexture) {
@@ -940,6 +1016,7 @@ struct Target {
 Target mask{0,0,256,128}, glow{0,0,128,64};
 bool unavailable;
 void releaseBloom() {
+    invalidateLightGeometry(true);
     maskGeometry=previousMask=nullptr;
     for (auto& g : maskBuffers) g=MaskGeometry{};
     if (lightAtlas) glDeleteTextures(1,&lightAtlas);
@@ -1069,6 +1146,18 @@ bool render(SDL_Renderer* renderer, const uint32_t* palette) {
     SDL_GL_GetDrawableSize(SDL_GL_GetCurrentWindow(), &w, &h);
     const auto& graphics = *TFE_Settings::getGraphicsSettings();
     updateWorldFilters(graphics.useBilinear, graphics.useMipmapping);
+    // All gradient batches share the same combiner, including the bloom pass.
+    if (smoothLighting) {
+        glActiveTexture(GL_TEXTURE1);
+        glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_COMBINE);
+        glTexEnvi(GL_TEXTURE_ENV,GL_COMBINE_RGB,GL_INTERPOLATE);
+        glTexEnvi(GL_TEXTURE_ENV,GL_SOURCE0_RGB,GL_TEXTURE);
+        glTexEnvi(GL_TEXTURE_ENV,GL_SOURCE1_RGB,GL_PREVIOUS);
+        glTexEnvi(GL_TEXTURE_ENV,GL_SOURCE2_RGB,GL_PRIMARY_COLOR);
+        glTexEnvi(GL_TEXTURE_ENV,GL_OPERAND2_RGB,GL_SRC_COLOR);
+        glTexEnvi(GL_TEXTURE_ENV,GL_COMBINE_ALPHA,GL_REPLACE);
+        glActiveTexture(GL_TEXTURE0);
+    }
     const bool bloom = graphics.bloomEnabled && graphics.bloomStrength > 0 && prepareBloom();
     if (bloom) drawBloomMask(palette, graphics.bloomSpread, w, h);
     // Clearing the window before a target switch would force the GPU to
