@@ -78,6 +78,14 @@ inline uint32_t texel(const Profile& p, int x, int y) {
     return rgb;
 }
 
+// Limit overlapping contributions without clipping the brightest channel.
+inline uint32_t packTint(const float rgb[3]) {
+    const float gain=190.f/(1.f+std::max(rgb[0],std::max(rgb[1],rgb[2])));
+    uint32_t tint=0;
+    for (int c=0;c<3;++c) tint|=uint32_t(rgb[c]*gain+.5f)<<(8*c);
+    return tint ? tint|0xff000000u : 0;
+}
+
 // Distance to the open vertical rectangle of an adjoin. Coordinates are
 // relative to the light, with Y increasing downwards.
 inline bool reaches(float ax,float az,float bx,float bz,float top,float bottom,float radius) {

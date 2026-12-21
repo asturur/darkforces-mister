@@ -112,6 +112,7 @@ namespace {
 struct Light {
     Vec3f pos;
     RSector* sector;
+    const void* owner;
     int profile;
     float intensity, score;
 };
@@ -122,6 +123,53 @@ unsigned lightCount;
 std::vector<uint16_t> sectorLights;
 Batch illumination;
 GLuint lightAtlas;
+std::vector<Batch> actorBatches;
+unsigned actorCount, actorCurrent;
+bool lightActors;
+uint32_t weaponTint;
+
+// Like TFE's handleLightingSprite, sample at the billboard centre. Use the
+// unclipped centre so a sprite seen through two portals has one colour.
+uint32_t actorTint(const RSector* sector, Vec3f pos, const void* owner) {
+    if (!lightActors || !sector || unsigned(sector->index)>=sectorLights.size()) return 0;
+    float rgb[3]={};
+    unsigned bits=sectorLights[sector->index];
+    while (bits) {
+        const Light& l=lights[__builtin_ctz(bits)];
+        bits&=bits-1;
+        if (l.owner==owner) continue;
+        const Profile& p=profiles[l.profile];
+        const float dx=l.pos.x-pos.x, dy=l.pos.y-pos.y, dz=l.pos.z-pos.z;
+        const float d2=dx*dx+dy*dy+dz*dz;
+        if (d2>=p.radius*p.radius) continue;
+        const float f=falloff(std::sqrt(d2),p.inner,p.radius);
+        const float a=l.intensity*p.amp*attenuation(f);
+        for (int c=0;c<3;++c) rgb[c]+=a*(p.center[c]+f*(p.edge[c]-p.center[c]));
+    }
+    return packTint(rgb);
+}
+
+// A depth-equal pass lights only visible texels. Keep transparent edges
+// and fullbright palette entries out of the reflected colour.
+void reflectLight(const Batch& batch, const uint32_t* palette, const Vertex* vertices) {
+    Material m=batch.material;
+    m.light=nullptr;
+    m.reflectance=true;
+    bindMaterial(m,palette);
+    glDepthMask(GL_FALSE);
+    glDepthFunc(GL_EQUAL);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE,GL_ONE);
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+    glColorPointer(4,GL_UNSIGNED_BYTE,sizeof(Vertex),&vertices->color);
+    glVertexPointer(4,GL_FLOAT,sizeof(Vertex),&vertices->x);
+    glTexCoordPointer(2,GL_FLOAT,sizeof(Vertex),&vertices->s);
+    glDrawElements(GL_TRIANGLES,int(batch.indices.size()),GL_UNSIGNED_SHORT,batch.indices.data());
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE);
+    glDisable(GL_BLEND);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+}
 
 // Adapted from true_color_renderer lighting_traversePortals. Only cross
 // actual open adjoins touched by the light sphere. Each sector is visited
@@ -199,7 +247,7 @@ void collectLights(bool enabled) {
                 --k;
             }
             if (k==maxLights) continue;
-            lights[k]={pos,&sector,asset->second,intensity,score};
+            lights[k]={pos,&sector,obj,asset->second,intensity,score};
             if (lightCount<maxLights) ++lightCount;
         }
     }
@@ -384,7 +432,7 @@ void surface(Material material, const Point* points, int n, int light) {
     emit(material,points,n);
 }
 
-bool polygon(Material material, const Point* points, int n, int light=0, bool full=false, bool distanceBands=false, const RSector* receiver=nullptr, bool horizontal=false) {
+bool polygon(Material material, const Point* points, int n, int light=0, bool full=false, bool distanceBands=false, const RSector* receiver=nullptr, bool horizontal=false, uint32_t tint=0) {
     if (n<3 || n>32) return false;
     static Point work[2][maxPoints];
     const Frustum* f = frustum_getBack();
@@ -393,6 +441,12 @@ bool polygon(Material material, const Point* points, int n, int light=0, bool fu
         n = clip(points,n,out,f->planes[i]);
         if (n<3) return false;
         points=out;
+    }
+    if (tint) {
+        auto& batch=batchFor(material,n,actorBatches,actorCount,actorCurrent);
+        const auto first=batch.vertices.size();
+        appendPolygon(batch,points,n);
+        for (auto i=first;i<batch.vertices.size();++i) batch.vertices[i].color=tint;
     }
     if (lightCount && receiver && !material.masked) projectLights(*receiver,points,n,horizontal);
     if (maskGeometry && material.layout!=Layout::Sky) emitMask(material,points,n);
@@ -636,7 +690,9 @@ void billboard(const SpriteDrawFrame& f) {
     Point q[]={{{f.c0.x,top,f.c0.z},u(f.c0),v},{{f.c1.x,top,f.c1.z},u(f.c1),v},
                {{f.c1.x,bot,f.c1.z},u(f.c1),0},{{f.c0.x,bot,f.c0.z},u(f.c0),0}};
     ambient(floor16(f.curSector->ambient));
-    if (polygon({static_cast<const u8*>(f.basePtr),nullptr,w,h,cell,true},q,4,0,f.fullbright)) {
+    const Vec3f centre={(f.v0.x+f.v1.x)*.5f,(top+bot)*.5f,(f.v0.z+f.v1.z)*.5f};
+    const uint32_t tint=f.fullbright ? 0 : actorTint(f.curSector,centre,f.objPtr);
+    if (polygon({static_cast<const u8*>(f.basePtr),nullptr,w,h,cell,true},q,4,0,f.fullbright,false,nullptr,false,tint)) {
         ++sprites;
         target(f.objPtr);
     }
@@ -654,6 +710,9 @@ bool drawWorld3D(RSector* sector) {
         maskGeometry->used=0;
     }
     collectLights(g.dynamicLighting);
+    actorCount=0;
+    lightActors=lightCount && g.lightActors;
+    weaponTint=actorTint(sector,s_cameraPos,nullptr);
     lightBreaks();
     pinedra_traverseScene(sector);
     if (skyTexture) {
@@ -862,6 +921,9 @@ bool render(SDL_Renderer* renderer, const uint32_t* palette) {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     drawScene(palette, false);
     if (graphics.dynamicLighting) drawLights();
+    const bool actors=graphics.dynamicLighting && graphics.lightActors;
+    if (actors) for (unsigned i=0;i<actorCount;++i)
+        reflectLight(actorBatches[i],palette,actorBatches[i].vertices.data());
     if (bloom) {
         composite(glow, graphics.bloomStrength, 0, 0);
         restoreWorldState();
@@ -893,6 +955,10 @@ bool render(SDL_Renderer* renderer, const uint32_t* palette) {
             }
         }
         submit(batch,palette,false,screen.data());
+        if (actors && layout==Layout::Weapon && weaponTint) {
+            for (auto& vertex : screen) vertex.color=weaponTint;
+            reflectLight(batch,palette,screen.data());
+        }
     }
     glDisable(GL_WINDOW_VERTICES_PND);
     glWindowOriginPND(GL_LOWER_LEFT);

@@ -45,11 +45,12 @@ struct Material {
     Layout layout = Layout::World;
 #ifdef TFE_GPU_3D
     bool emissive = false;
+    bool reflectance = false;
 #endif
     bool operator==(const Material& b) const {
         return image == b.image && light == b.light && w == b.w && h == b.h &&
 #ifdef TFE_GPU_3D
-               emissive == b.emissive &&
+               emissive == b.emissive && reflectance == b.reflectance &&
 #endif
                cell == b.cell && masked == b.masked && layout == b.layout;
     }
@@ -114,6 +115,7 @@ void setTable(const Material& m, const uint32_t* palette) {
     // TFE's indexed getMaterialColor() makes palette entries 1..31 glow.
     // Black fragments still write depth and occlude more distant lights.
     // The entire hologram is emissive, including colours outside 1..31.
+    if (m.reflectance) std::fill(colors, colors+32, 0xff000000);
     if (m.emissive && m.layout != Layout::Hologram) {
         colors[0] = 0xff000000;
         std::fill(colors + 32, colors + 256, 0xff000000);

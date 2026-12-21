@@ -7,6 +7,9 @@
 static void testLights()
 {
     using namespace PinedraLights;
+    const float none[]={0,0,0}, red[]={1,0,0}, overlap[]={4,2,0};
+    assert(!packTint(none) && packTint(red)==0xff00005fu);
+    assert(packTint(overlap)==0xff004c98u);
     assert(attenuation(0)==1 && attenuation(1)==0);
     assert(std::abs(attenuation(.5f)-.45f)<1e-6f);
     assert(falloff(3,5,15)==0 && falloff(10,5,15)==.5f && falloff(20,5,15)==1);

@@ -193,6 +193,11 @@ void settings()
     }
     if (g.pinedraGpu) {
         ImGui::Checkbox("Dynamic lighting", &g.dynamicLighting);
+        if (g.dynamicLighting) {
+            ImGui::Indent();
+            ImGui::Checkbox("Sprite & weapon lighting  [Low]", &g.lightActors);
+            ImGui::Unindent();
+        }
         ImGui::Checkbox("Bloom", &g.bloomEnabled);
         if (g.bloomEnabled) {
             ImGui::SliderFloat("Intensity", &g.bloomStrength, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
