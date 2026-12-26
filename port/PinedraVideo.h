@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <algorithm>
 
 struct SDL_Renderer;
 struct SDL_Window;
@@ -14,6 +15,55 @@ inline bool fixedGlow(const uint8_t* map) {
         for (int i=1; i<32; ++i)
             if (map[256*row+i]!=i) return false;
     return true;
+}
+
+// Bilinear taps can extend one texel beyond the right and bottom edges.
+inline void padEdges(uint8_t* pixels, int w, int h, int stride, int rows) {
+    if (w<stride)
+        for (int y=0;y<h;++y) pixels[y*stride+w]=pixels[y*stride+w-1];
+    if (h<rows) std::copy_n(pixels+(h-1)*stride,stride,pixels+h*stride);
+}
+
+// Shrink strokes by half a source pixel per edge without resizing the
+// reticle. Work inside one atlas cell and keep single-pixel details visible.
+constexpr int reticleTile = 32;
+inline void thinReticle(const uint8_t* src, int size, uint32_t* dst) {
+    constexpr int n = reticleTile, side = 2*n;
+    uint8_t mask[side*side];
+    for (int y=0;y<side;++y) for (int x=0;x<side;++x) {
+        const int i=x/2, j=y/2;
+        const int dx=(x&1) ? 1 : -1, dy=(y&1) ? 1 : -1;
+        const auto alpha=[&](int a, int b) {
+            return a<0 || a>=n || b<0 || b>=n ? 0 : int(src[b*n+a]);
+        };
+        const int a=alpha(i,j);
+        const int inset=std::min(alpha(i+dx,j),alpha(i,j+dy));
+        const bool hairline=(!alpha(i-1,j) && !alpha(i+1,j)) || (!alpha(i,j-1) && !alpha(i,j+1));
+        mask[y*side+x]=std::min(a,std::max(inset,hairline ? a*3/4 : 0));
+    }
+    // Exact area coverage on a common integer grid. This keeps both arms
+    // symmetric even when the reticle is smaller than the source cell.
+    unsigned peak=0;
+    for (int y=0;y<size;++y) for (int x=0;x<size;++x) {
+        const int l=x*side, r=l+side, t=y*side, b=t+side;
+        int sum=0;
+        for (int j=t/size;j*size<b;++j) {
+            const int h=std::min(b,(j+1)*size)-std::max(t,j*size);
+            for (int i=l/size;i*size<r;++i) {
+                const int w=std::min(r,(i+1)*size)-std::max(l,i*size);
+                sum+=mask[j*side+i]*w*h;
+            }
+        }
+        const unsigned a=(sum+side*side/2)/(side*side);
+        peak=std::max(peak,a);
+        dst[y*size+x]=0xffffffu | (a<<24);
+    }
+    // A subpixel stroke can miss every pixel centre. Keep its brightest
+    // sample visible before applying the user's opacity in drawReticle().
+    if (peak && peak<192) for (int i=0;i<size*size;++i) {
+        const unsigned a=(dst[i]>>24)*192/peak;
+        dst[i]=0xffffffu | (a<<24);
+    }
 }
 
 struct Mode { int width, height; const char* label; };

@@ -4,6 +4,7 @@
 #include "PinedraLasers.h"
 #include <cassert>
 #include <cstdio>
+#include <vector>
 #include <cstring>
 
 static void testLights()
@@ -83,8 +84,40 @@ static void testLasers()
     assert(!shot({0,0,1000},{0,0,1004}));
 }
 
+static void testOverlays()
+{
+    using namespace PinedraVideo;
+    uint8_t padded[16]={1,2,3,0,4,5,6,0,7,8,9,0};
+    padEdges(padded,3,3,4,4);
+    const uint8_t expected[16]={1,2,3,3,4,5,6,6,7,8,9,9,7,8,9,9};
+    assert(!std::memcmp(padded,expected,sizeof(padded)));
+    padEdges(padded,4,4,4,4);
+    assert(!std::memcmp(padded,expected,sizeof(padded)));
+
+    uint8_t mask[reticleTile*reticleTile]={};
+    for (int i=1;i<31;++i) for (int j : {15,16}) {
+        mask[i*reticleTile+j]=255;
+        mask[j*reticleTile+i]=255;
+    }
+    for (int size=12;size<=96;size+=2) {
+        std::vector<uint32_t> pixels(size*size);
+        thinReticle(mask,size,pixels.data());
+        auto alpha=[&](int x,int y) { return pixels[y*size+x]>>24; };
+        assert(alpha(size/2,size/2)>=192 && !alpha(0,0));
+        for (int y=0;y<size;++y) for (int x=0;x<size;++x) {
+            assert(alpha(x,y)==alpha(y,x));
+            assert(alpha(x,y)==alpha(size-1-x,y));
+        }
+        if (size==48) {
+            assert(alpha(23,6) && alpha(24,6));
+            assert(!alpha(22,6) && !alpha(25,6));
+        }
+    }
+}
+
 int main()
 {
+    testOverlays();
     testLasers();
     testLights();
     using namespace PinedraVideo;
@@ -134,5 +167,5 @@ int main()
             if (requested > expectedMax[i]) assert(scale == expectedMax[i]);
         }
     }
-    puts("Pinedra lasers, dynamic lights, bloom colormaps, projection, canvas, menu pointer and integer HUD scales verified");
+    puts("Pinedra overlay borders, thin reticles, lasers, dynamic lights, bloom colormaps, projection, canvas, menu pointer and integer HUD scales verified");
 }

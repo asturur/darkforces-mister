@@ -72,6 +72,8 @@ With **Pinedra 3D** selected, use **A** to toggle each option on CRT or HDMI. Cl
 | 2x MSAA | On when available | Smooths polygon edges. The driver determines the sample count. |
 | Bilinear filtering | Off | Blends neighbouring texture pixels for smoother close-ups. |
 | Mipmapping | Off | Uses smaller texture levels in the distance to reduce shimmer. |
+| Weapon filtering | Nearest | Choose Bilinear to smooth weapon frames, including their transparent edges. |
+| HUD filtering | Nearest | Choose Bilinear to smooth the status panels and their digits. Messages stay sharp. |
 | Lasers | Normal | Choose Cool for white cores, coloured halos and tapered tails on red and green blaster bolts. Works with bloom and dynamic lighting on or off. |
 | Dynamic lighting | Off | Casts coloured light on opaque walls, floors and ceilings. Shooting out a lamp removes its light, including after loading a save. Works independently of bloom. |
 | Sprite & weapon lighting | Off | Nearby lights tint sprites and the weapon. Fullbright colours stay unchanged. |
@@ -79,11 +81,11 @@ With **Pinedra 3D** selected, use **A** to toggle each option on CRT or HDMI. Cl
 | Texture-aware lighting | Off | Multiplies coloured light by the original surface texture. Dark materials reflect less light. |
 | Dynamic shadows | Off | Walls and door openings clip light on world surfaces and lit sprites and weapons. |
 
-Try mipmapping alone to keep nearby surfaces pixelated. Both texture options apply to opaque world surfaces, textured models and the sky. Sprites, cutouts, signs, weapons, HUD, crosshair and menus keep their original sampling.
+Try mipmapping alone to keep nearby surfaces pixelated. The world bilinear and mipmapping options apply to opaque world surfaces, textured models and the sky. Weapon and HUD filtering are independent and do not use mipmaps. Sprites, cutouts, signs and menus keep their original sampling.
 
 **HUD scale** also appears under **HUD**. In Pinedra 3D, status panels and message glyphs use whole multiples of their original pixels. The default is 2×. The scale is limited to the largest 320 × 200 multiple that fits, up to 3×. A smaller output temporarily caps the selection. The weapon and aiming reticle scale independently.
 
-**Crosshair** starts on with a green sight. Choose one of TFE's 18 patterns and adjust size, colour and opacity. The game hides the sight for native menus, the automap and the PDA.
+**Crosshair** starts on with a green sight. Choose one of TFE's 18 patterns and adjust size, colour and opacity. Change **Thickness** from **Normal** to **Thin** for finer strokes. The crosshair size stays independent of HUD scale. The game hides the sight for native menus, the automap and the PDA.
 
 ### Lighting cost on MiSTer
 

@@ -1232,7 +1232,7 @@ bool render(SDL_Renderer* renderer, const uint32_t* palette) {
     int w, h;
     SDL_GL_GetDrawableSize(SDL_GL_GetCurrentWindow(), &w, &h);
     const auto& graphics = *TFE_Settings::getGraphicsSettings();
-    updateWorldFilters(graphics.useBilinear, graphics.useMipmapping);
+    updateFilters(graphics);
     // All gradient batches share the same combiner, including the bloom pass.
     if (smoothLighting) {
         glActiveTexture(GL_TEXTURE1);
@@ -1287,10 +1287,22 @@ bool render(SDL_Renderer* renderer, const uint32_t* palette) {
                 vertex.y = (panel ? h : 0) + vertex.y * scale;
             }
         }
+        // Transparent index 0 is RGBA zero. Linear interpolation therefore
+        // produces premultiplied edges. Multiplying by alpha again darkens them.
+        const bool blend = batch.material.masked && filterOverlay(layout);
+        if (blend) {
+            glAlphaFunc(GL_GREATER,0);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+        }
         submit(batch,palette,false,screen.data());
         if (actors && layout==Layout::Weapon && weaponTint) {
             for (auto& vertex : screen) vertex.color=weaponTint;
             reflectLight(batch,palette,screen.data());
+        }
+        if (blend) {
+            glDisable(GL_BLEND);
+            glAlphaFunc(GL_GREATER,.5f);
         }
     }
     glDisable(GL_WINDOW_VERTICES_PND);

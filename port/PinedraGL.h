@@ -142,18 +142,37 @@ bool filterWorld(const Material& m) {
            !m.masked && !m.cell && m.w > 1 && m.h > 1;
 }
 
-void updateWorldFilters(bool linear, bool mipmaps) {
-    const GLint mag = linear ? GL_LINEAR : GL_NEAREST;
-    const GLint min = mipmaps ? (linear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST) : mag;
-    if (worldMin == min && worldMag == mag) return;
+bool filterWeapon, filterHud;
+
+bool filterOverlay(Layout layout) {
+    return (layout==Layout::Weapon && filterWeapon) || (layout==Layout::Hud && filterHud);
+}
+
+void applyFilters(const Material& m) {
+    const bool world=filterWorld(m);
+    const GLint overlay=filterOverlay(m.layout) ? GL_LINEAR : GL_NEAREST;
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,world ? worldMin : overlay);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,world ? worldMag : overlay);
+}
+
+void updateFilters(const TFE_Settings_Graphics& g) {
+    const GLint mag = g.useBilinear ? GL_LINEAR : GL_NEAREST;
+    const GLint min = g.useMipmapping ? (g.useBilinear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST) : mag;
+    const bool worldChanged = worldMin!=min || worldMag!=mag;
+    const bool weaponChanged = filterWeapon!=g.weaponBilinear;
+    const bool hudChanged = filterHud!=g.hudBilinear;
+    if (!worldChanged && !weaponChanged && !hudChanged) return;
     worldMin = min;
     worldMag = mag;
-    // The driver builds levels on demand from the palette-expanded image.
+    filterWeapon = g.weaponBilinear;
+    filterHud = g.hudBilinear;
+    // Update resident images too, including a paused weapon and its light pass.
     for (const auto& t : textures) {
-        if (!filterWorld(t.material)) continue;
+        if (!(worldChanged && filterWorld(t.material)) &&
+            !(weaponChanged && t.material.layout==Layout::Weapon) &&
+            !(hudChanged && t.material.layout==Layout::Hud)) continue;
         glBindTexture(GL_TEXTURE_2D, t.id);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, worldMin);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, worldMag);
+        applyFilters(t.material);
     }
 }
 #endif
@@ -227,6 +246,12 @@ void bindMaterial(const Material& m, const uint32_t* palette) {
                     indices[y*w+x] = pixels[offset];
                 }
             }
+#ifdef TFE_GPU_3D
+            // Clamp the visible bitmap, not the power-of-two padding. Prepare
+            // the border even on nearest uploads so toggling needs no reload.
+            if (hud || m.layout==Layout::Weapon)
+                PinedraVideo::padEdges(indices.data(),m.w,m.h,w,h);
+#endif
         }
         pixels = indices.data();
     }
@@ -234,15 +259,12 @@ void bindMaterial(const Material& m, const uint32_t* palette) {
     GLuint id;
     glGenTextures(1, &id);
     glBindTexture(GL_TEXTURE_2D, id);
-    GLint minFilter = GL_NEAREST, magFilter = GL_NEAREST;
 #ifdef TFE_GPU_3D
-    if (filterWorld(m)) {
-        minFilter = worldMin;
-        magFilter = worldMag;
-    }
+    applyFilters(m);
+#else
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 #endif
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minFilter);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magFilter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, rows ? GL_CLAMP_TO_EDGE : GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, rows ? GL_CLAMP_TO_EDGE : GL_REPEAT);
     setTable(m,palette);

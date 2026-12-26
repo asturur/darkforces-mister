@@ -9,12 +9,51 @@
 #include <TFE_Ui/imGUI/imgui.h>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace {
 bool crt;
 bool gameplay;
 SDL_Texture* atlas;
-constexpr int patterns = 18, tile = 32, columns = 8;
+constexpr int patterns = 18, tile = PinedraVideo::reticleTile, columns = 8;
+uint8_t reticleAlpha[patterns][tile*tile];
+SDL_Renderer* reticleRenderer;
+SDL_Texture* thin;
+int thinIndex = -1, thinSize;
+
+// Build only the selected size and pattern. Colour and opacity remain
+// texture modulation, so there is no image processing during gameplay.
+SDL_Texture* thinTexture(int index, int size)
+{
+    if (thin && thinIndex == index && thinSize == size) return thin;
+    if (thin && thinSize != size) {
+        SDL_DestroyTexture(thin);
+        thin = nullptr;
+    }
+    if (!thin) {
+        thin = SDL_CreateTexture(reticleRenderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, size, size);
+        if (!thin) return nullptr;
+        SDL_SetTextureBlendMode(thin, SDL_BLENDMODE_BLEND);
+    }
+    std::vector<uint32_t> pixels(size*size);
+    PinedraVideo::thinReticle(reticleAlpha[index], size, pixels.data());
+    if (SDL_UpdateTexture(thin, nullptr, pixels.data(), size*4) < 0) {
+        SDL_DestroyTexture(thin);
+        thin = nullptr;
+        return nullptr;
+    }
+    thinIndex = index;
+    thinSize = size;
+    return thin;
+}
+
+void choice(const char* label, bool& value, const char* off, const char* on)
+{
+    int selected = value;
+    const char* options[] = {off, on};
+    ImGui::SetNextItemWidth(152);
+    if (ImGui::Combo(label, &selected, options, 2)) value = selected == 1;
+}
 int applied = -1;
 GLint samples = 0;
 int appliedMsaa = -1;
@@ -46,7 +85,19 @@ void init(SDL_Renderer* renderer)
     g.bloomSpread = bounded(g.bloomSpread, 0, 1);
     char path[TFE_MAX_PATH];
     TFE_Paths::appendPath(PATH_PROGRAM, "UI_Images/ReticleAtlas.png", path);
-    atlas = IMG_LoadTexture(renderer, path);
+    reticleRenderer = renderer;
+    SDL_Surface* image = IMG_Load(path);
+    SDL_Surface* rgba = image ? SDL_ConvertSurfaceFormat(image, SDL_PIXELFORMAT_RGBA32, 0) : nullptr;
+    SDL_FreeSurface(image);
+    if (rgba && rgba->w == tile*columns && rgba->h == 4*tile) {
+        const auto* pixels = static_cast<const uint8_t*>(rgba->pixels);
+        for (int k=0;k<patterns;++k) for (int y=0;y<tile;++y) {
+            const auto* row = pixels + (k/columns*tile+y)*rgba->pitch + (k%columns)*tile*4;
+            for (int x=0;x<tile;++x) reticleAlpha[k][y*tile+x] = row[x*4+3];
+        }
+        atlas = SDL_CreateTextureFromSurface(renderer, rgba);
+    }
+    SDL_FreeSurface(rgba);
     if (atlas) SDL_SetTextureBlendMode(atlas, SDL_BLENDMODE_BLEND);
     else SDL_Log("Crosshair atlas unavailable: %s", IMG_GetError());
 }
@@ -55,6 +106,9 @@ void shutdown()
 {
     if (atlas) SDL_DestroyTexture(atlas);
     atlas = nullptr;
+    if (thin) SDL_DestroyTexture(thin);
+    thin = nullptr;
+    reticleRenderer = nullptr;
     gameplay = false;
     applied = -1;
     appliedMsaa = -1;
@@ -82,11 +136,13 @@ void drawReticle(SDL_Renderer* renderer, int width, int height)
     const int size = 2 * std::max(1, int(std::round(g.reticleScale * height / 30.f)));
     SDL_Rect src = {g.reticleIndex % columns * tile, g.reticleIndex / columns * tile, tile, tile};
     SDL_Rect dst = {(width-size)/2, (height-size)/2, size, size};
-    SDL_SetTextureColorMod(atlas, Uint8(g.reticleRed*255), Uint8(g.reticleGreen*255), Uint8(g.reticleBlue*255));
-    SDL_SetTextureAlphaMod(atlas, Uint8(g.reticleOpacity*255));
-    SDL_RenderCopy(renderer, atlas, &src, &dst);
-    SDL_SetTextureColorMod(atlas, 255, 255, 255);
-    SDL_SetTextureAlphaMod(atlas, 255);
+    SDL_Texture* texture = g.thinReticle ? thinTexture(g.reticleIndex, size) : nullptr;
+    if (!texture) texture = atlas;
+    SDL_SetTextureColorMod(texture, Uint8(g.reticleRed*255), Uint8(g.reticleGreen*255), Uint8(g.reticleBlue*255));
+    SDL_SetTextureAlphaMod(texture, Uint8(g.reticleOpacity*255));
+    SDL_RenderCopy(renderer, texture, texture == atlas ? &src : nullptr, &dst);
+    SDL_SetTextureColorMod(texture, 255, 255, 255);
+    SDL_SetTextureAlphaMod(texture, 255);
 }
 
 bool applyMode(SDL_Window* window, SDL_Renderer* renderer, int& w, int& h)
@@ -167,10 +223,9 @@ void settings()
             ImGui::TextDisabled("MSAA unavailable");
         ImGui::Checkbox("Bilinear filtering", &g.useBilinear);
         ImGui::Checkbox("Mipmapping", &g.useMipmapping);
-        const char* lasers[] = {"Normal", "Cool"};
-        int style = g.coolLasers;
-        ImGui::SetNextItemWidth(152);
-        if (ImGui::Combo("Lasers", &style, lasers, 2)) g.coolLasers = style == 1;
+        choice("Weapon filtering", g.weaponBilinear, "Nearest", "Bilinear");
+        choice("HUD filtering", g.hudBilinear, "Nearest", "Bilinear");
+        choice("Lasers", g.coolLasers, "Normal", "Cool");
         ImGui::Separator();
         hudSettings();
     }
@@ -184,8 +239,12 @@ void settings()
                 g.reticleIndex = pattern - 1;
             const int col = g.reticleIndex % columns, row = g.reticleIndex / columns;
             ImGui::SameLine();
-            ImGui::Image(atlas, ImVec2(32,32), ImVec2(col/8.f,row/4.f), ImVec2((col+1)/8.f,(row+1)/4.f),
+            SDL_Texture* preview = g.thinReticle ? thinTexture(g.reticleIndex, tile) : nullptr;
+            ImGui::Image(preview ? preview : atlas, ImVec2(32,32),
+                         preview ? ImVec2(0,0) : ImVec2(col/8.f,row/4.f),
+                         preview ? ImVec2(1,1) : ImVec2((col+1)/8.f,(row+1)/4.f),
                          ImVec4(g.reticleRed,g.reticleGreen,g.reticleBlue,g.reticleOpacity));
+            choice("Thickness", g.thinReticle, "Normal", "Thin");
             ImGui::SliderFloat("Size", &g.reticleScale, .5f, 2.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
             float rgb[] = {g.reticleRed, g.reticleGreen, g.reticleBlue};
             if (ImGui::ColorEdit3("Colour", rgb, ImGuiColorEditFlags_NoInputs)) {
