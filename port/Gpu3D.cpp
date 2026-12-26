@@ -4,6 +4,8 @@
 #define GL_GLEXT_PROTOTYPES 1
 #include "PinedraGL.h"
 #include "PinedraLights.h"
+#include "PinedraLasers.h"
+#include <TFE_RenderBackend/renderBackend.h>
 #include <TFE_Jedi/Level/levelData.h>
 #include <TFE_DarkForces/darkForcesMain.h>
 #include <TFE_Jedi/Renderer/jediRenderer.h>
@@ -661,14 +663,20 @@ void surface(Material material, const Point* points, int n, int light) {
     emit(material,points,n);
 }
 
-bool polygon(Material material, const Point* points, int n, int light=0, bool full=false, bool distanceBands=false, const RSector* receiver=nullptr, bool horizontal=false, uint32_t tint=0) {
-    if (n<3 || n>32) return false;
+int clipToPortal(const Point*& points, int n) {
     static Point work[2][maxPoints];
     const Frustum* f = frustum_getBack();
     for (unsigned i=0;i<f->planeCount;++i) {
         n=clipPlane<false>(points,n,work,f->planes[i]).inside;
-        if (n<3) return false;
+        if (n<3) return 0;
     }
+    return n;
+}
+
+bool polygon(Material material, const Point* points, int n, int light=0, bool full=false, bool distanceBands=false, const RSector* receiver=nullptr, bool horizontal=false, uint32_t tint=0) {
+    if (n<3 || n>32) return false;
+    n=clipToPortal(points,n);
+    if (!n) return false;
     if (tint) {
         auto& batch=batchFor(material,n,actorBatches,actorCount,actorCurrent);
         const auto first=batch.vertices.size();
@@ -820,6 +828,72 @@ void target(void* obj) {
     if (s_drawnObjCount<MAX_DRAWN_OBJ_STORE) s_drawnObj[s_drawnObjCount++]=static_cast<SecObject*>(obj);
 }
 
+Batch lasers;
+GLuint laserTexture;
+float laserFocal;
+
+bool queueLaser(void* obj, const JediModel* mesh, const std::vector<Vec3f>& verts) {
+    // Both stock 3DOs are diamonds, from vertex 0 to vertex 2 along local Z.
+    // Leave replacement meshes and unrelated projectiles on the model path.
+    if (verts.size()!=4 || mesh->vertices[0].z!=0 || mesh->vertices[2].z<=0) return false;
+    const auto asset=lightProfiles.find(mesh);
+    if (asset==lightProfiles.end()) return false;
+    const Source source=profiles[asset->second].source;
+    if (source!=Source::RedBolt && source!=Source::GreenBolt) return false;
+
+    PinedraLasers::Beam beam;
+    if (!PinedraLasers::expand(beam,verts[0],verts[2],s_cameraPos,s_cameraRight,s_cameraMtx.m1,
+                              depth(verts[0]),depth(verts[2]),laserFocal)) return true;
+    const float t=source==Source::GreenBolt ? .5f : 0;
+    const Point quad[]={{beam.corner[0],0,t},{beam.corner[1],1,t},
+                        {beam.corner[2],1,t+.5f},{beam.corner[3],0,t+.5f}};
+    const Point* points=quad;
+    const int n=clipToPortal(points,4);
+    if (!n) return true;
+    const auto first=lasers.vertices.size();
+    if (first+n>65536) return false;
+    appendPolygon(lasers,points,n);
+    for (auto k=first;k<lasers.vertices.size();++k)
+        lasers.vertices[k].color=0xffffffu | (beam.opacity<<24);
+    triangles+=n-2;
+    target(obj);
+    return true;
+}
+
+// One blended pass after opaque geometry, cutouts and lighting. Keep depth
+// testing on, but don't let the transparent fringe occlude another shot.
+void drawLasers() {
+    if (lasers.indices.empty()) return;
+    if (!laserTexture) {
+        using namespace PinedraLasers;
+        u32 pixels[2*width*height];
+        for (int y=0;y<2*height;++y)
+            for (int x=0;x<width;++x)
+                pixels[y*width+x]=PinedraLasers::texel(x,y%height,y>=height);
+        glGenTextures(1,&laserTexture);
+        glBindTexture(GL_TEXTURE_2D,laserTexture);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,width,2*height,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    } else glBindTexture(GL_TEXTURE_2D,laserTexture);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_ALPHA_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+    const auto& a=lasers.vertices.front();
+    glColorPointer(4,GL_UNSIGNED_BYTE,sizeof(Vertex),&a.color);
+    glVertexPointer(4,GL_FLOAT,sizeof(Vertex),&a.x);
+    glTexCoordPointer(2,GL_FLOAT,sizeof(Vertex),&a.s);
+    glDrawElements(GL_TRIANGLES,int(lasers.indices.size()),GL_UNSIGNED_SHORT,lasers.indices.data());
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE);
+    glDisable(GL_BLEND);
+    glEnable(GL_ALPHA_TEST);
+    glDepthMask(GL_TRUE);
+}
+
 // Material indices and UVs come directly from the loaded 3DO. Transform
 // once per object so the portal planes can clip faces in world space.
 void drawMesh(void* obj, JediModel* mesh, Vec3f pos, fixed16_16* transform, int light,
@@ -835,6 +909,7 @@ void drawMesh(void* obj, JediModel* mesh, Vec3f pos, fixed16_16* transform, int 
         float x=fixed16ToFloat(v.x), y=fixed16ToFloat(v.y), z=fixed16ToFloat(v.z);
         verts[i]={pos.x+x*m[0]+y*m[1]+z*m[2],pos.y+x*m[3]+y*m[4]+z*m[5],pos.z+x*m[6]+y*m[7]+z*m[8]};
     }
+    if (laserFocal>0 && queueLaser(obj,mesh,verts)) return;
     static const auto colors=[](){
         std::array<u8,256> entries{};
         for (int i=0;i<256;++i) entries[i]=u8(i);
@@ -947,6 +1022,14 @@ bool drawWorld3D(RSector* sector) {
     lightMaterials=lightCount && g.lightMaterials;
     weaponTint=lightActors ? actorTint(sector,s_cameraPos,nullptr) : 0;
     lightBreaks(g.smoothLighting);
+    lasers.vertices.clear();
+    lasers.indices.clear();
+    laserFocal=0;
+    if (g.coolLasers) {
+        DisplayInfo output;
+        TFE_RenderBackend::getDisplayInfo(&output);
+        laserFocal=.5f*output.width*s_cameraProj.m0.x;
+    }
     pinedra_traverseScene(sector);
     if (skyTexture) {
         frustum_push(*frustum_getFront());
@@ -1022,6 +1105,9 @@ void releaseBloom() {
     for (auto& g : maskBuffers) g=MaskGeometry{};
     if (lightAtlas) glDeleteTextures(1,&lightAtlas);
     lightAtlas=0;
+    if (laserTexture) glDeleteTextures(1,&laserTexture);
+    laserTexture=0;
+    lasers=Batch{};
     mask.destroy();
     glow.destroy();
     unavailable = false;
@@ -1137,7 +1223,7 @@ bool render(SDL_Renderer* renderer, const uint32_t* palette) {
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
     glLoadIdentity();
-    const float nearZ=0.1f, x=nearZ/s_cameraProj.m0.x, y=nearZ/s_cameraProj.m1.y;
+    const float nearZ=PinedraLasers::nearPlane, x=nearZ/s_cameraProj.m0.x, y=nearZ/s_cameraProj.m1.y;
     glFrustum(-x,x,-y,y,nearZ,4096.0);
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
@@ -1170,6 +1256,7 @@ bool render(SDL_Renderer* renderer, const uint32_t* palette) {
     const bool actors=graphics.dynamicLighting && graphics.lightActors;
     if (actors) for (unsigned i=0;i<actorCount;++i)
         reflectLight(actorBatches[i],palette,actorBatches[i].vertices.data());
+    drawLasers();
     if (bloom) {
         composite(glow, graphics.bloomStrength, 0, 0);
         restoreWorldState();

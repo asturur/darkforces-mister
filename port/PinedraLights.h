@@ -7,7 +7,7 @@
 // Definitions/lights.txt has only vertical offsets and uses decay=1 throughout.
 // Bake the profiles into the 3D build so the game needs no new data files.
 namespace PinedraLights {
-enum class Source { Steady, Lamp, Explosion };
+enum class Source { Steady, Lamp, Explosion, RedBolt, GreenBolt };
 struct Profile {
     const char* name;
     float offsetY, inner, radius, amp;
@@ -43,8 +43,8 @@ constexpr Profile profiles[] = {
     {"SMALITE2.FME", -2.0f, 0.0f, 5.0f, 0.1f, {1.0f,1.0f,1.0f}, {0.5f,1.0f,1.0f}},
     {"DEATH.3DO", 0.0f, 5.0f, 15.0f, 1.0f, {0.1f,1.0f,0.1f}, {0.1f,1.0f,0.1f}},
     // Additional moving sources from the current projectile and effect assets.
-    {"WRBOLT.3DO", 0,0,9,1, {1,.15f,.04f}, {1,.01f,0}},
-    {"WGBOLT.3DO", 0,0,9,1, {.2f,1,.1f}, {0,1,.1f}},
+    {"WRBOLT.3DO", 0,0,9,1, {1,.15f,.04f}, {1,.01f,0}, Source::RedBolt},
+    {"WGBOLT.3DO", 0,0,9,1, {.2f,1,.1f}, {0,1,.1f}, Source::GreenBolt},
     {"BULLET.FME", 0,0,7,.8f, {1,.9f,.3f}, {1,.35f,0}},
     {"WEMISS.WAX", 0,0,10,1, {.25f,1,.4f}, {0,1,.1f}},
     {"WPLASMA.WAX", 0,0,13,1, {.35f,.7f,1}, {.1f,.2f,1}},

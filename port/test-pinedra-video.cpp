@@ -1,6 +1,7 @@
 #include "PinedraVideo.h"
 #include "PinedraPointer.h"
 #include "PinedraLights.h"
+#include "PinedraLasers.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -50,8 +51,41 @@ static void testLights()
     assert(!reaches(0,0,0,0,-2,2,4));   // degenerate wall
 }
 
+static void testLasers()
+{
+    using namespace PinedraLasers;
+    for (bool green : {false,true}) {
+        assert(texel(width/2,height/2,green)==0xffffffffu);
+        for (int x=0;x<width;++x) {
+            assert(!(texel(x,0,green)>>24) && !(texel(x,height-1,green)>>24));
+        }
+        for (int y=0;y<height;++y) {
+            assert(!(texel(0,y,green)>>24) && !(texel(width-1,y,green)>>24));
+        }
+        const u32 edge=texel(width/2,22,green);
+        assert((edge>>24)>0 && (edge>>24)<255);
+        assert(((edge&255)<((edge>>8)&255))==green);
+    }
+    const Vec3f eye={}, right={1,0,0}, down={0,1,0};
+    Beam beam;
+    auto shot=[&](Vec3f a, Vec3f b) {
+        return expand(beam,a,b,eye,right,down,a.z,b.z,480);
+    };
+    assert(!shot({0,0,-1},{0,0,0}));
+    assert(shot({0,0,4},{0,0,-1})); // incoming, crosses the eye
+    assert(std::abs(beam.corner[1].z-nearPlane)<1e-6f && beam.corner[1].x>0 && beam.corner[1].x<=.06f*nearPlane);
+    assert(beam.corner[0].x<0 && beam.corner[0].y<0 && beam.corner[2].y>0);
+    assert(shot({0,0,0},{0,0,4}) && std::abs(beam.corner[0].z-nearPlane)<1e-6f);
+    assert(shot({-2,0,12},{2,0,12}) && beam.opacity==255);
+    assert(beam.corner[0].x<-2 && beam.corner[1].x>2 && beam.corner[0].y<0);
+    assert(shot({0,-2,200},{0,2,200}) && beam.opacity<255);
+    assert(std::abs(beam.corner[0].x*480/200-1.85f)<1e-5f);
+    assert(!shot({0,0,1000},{0,0,1004}));
+}
+
 int main()
 {
+    testLasers();
     testLights();
     using namespace PinedraVideo;
     uint8_t map[32*256] = {};
@@ -100,5 +134,5 @@ int main()
             if (requested > expectedMax[i]) assert(scale == expectedMax[i]);
         }
     }
-    puts("Pinedra dynamic lights, bloom colormaps, projection, canvas, menu pointer and integer HUD scales verified");
+    puts("Pinedra lasers, dynamic lights, bloom colormaps, projection, canvas, menu pointer and integer HUD scales verified");
 }

@@ -167,6 +167,10 @@ void settings()
             ImGui::TextDisabled("MSAA unavailable");
         ImGui::Checkbox("Bilinear filtering", &g.useBilinear);
         ImGui::Checkbox("Mipmapping", &g.useMipmapping);
+        const char* lasers[] = {"Normal", "Cool"};
+        int style = g.coolLasers;
+        ImGui::SetNextItemWidth(152);
+        if (ImGui::Combo("Lasers", &style, lasers, 2)) g.coolLasers = style == 1;
         ImGui::Separator();
         hudSettings();
     }
